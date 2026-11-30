@@ -1,16 +1,22 @@
 import { World, type Catalog, type Appearance, type TileMap, type Player } from './model.ts';
+import type { ServerResources } from './resources.ts';
 
 export class Assets {
   scale = 1;
+  source: ServerResources | null = null;
   images = new Map<string, HTMLImageElement>();
   monsters = new Map<number, { frames: { sprite_id: number; dx: number; dy: number }[][]; sprites: { id: number; x: number; y: number; w: number; h: number }[] } | null>();
   image(path: string) {
     let image = this.images.get(path);
-    if (!image) { image = new Image(); image.src = `/game/${path}`; this.images.set(path, image); }
+    if (!image) { image = new Image(); this.bind(image, path); this.images.set(path, image); }
     return image.complete && image.naturalWidth ? image : null;
   }
+  bind(image: HTMLImageElement, path: string) {
+    if (!this.source) image.src = `/game/${path}`;
+    else void this.source.url(path).then(url => { if (url) image.src = url; }).catch(error => window.dispatchEvent(new CustomEvent('game-notice', { detail: error.message })));
+  }
   monster(id: number) {
-    if (!this.monsters.has(id)) { this.monsters.set(id, null); void fetch(`/game/mobs/${id}.json`).then(r => r.ok ? r.json() : null).then(data => this.monsters.set(id, data)).catch(() => {}); }
+    if (!this.monsters.has(id)) { this.monsters.set(id, null); const pending = this.source ? this.source.monster(id) : fetch(`/game/mobs/${id}.json`).then(r => r.ok ? r.json() : null); void pending.then(data => this.monsters.set(id, data)).catch(() => {}); }
     return this.monsters.get(id);
   }
 }
@@ -19,7 +25,7 @@ export class Renderer {
   canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; world: World; catalog: Catalog;
   assets = new Assets(); width = 960; height = 540; cameraX = 0; cameraY = 0; zoom = 2; selected = -1;
   particles: { x: number; y: number; text: string; life: number; color: string }[] = [];
-  attacks: { x: number; y: number; life: number; direction: number; ranged: boolean }[] = [];
+  attacks: { x: number; y: number; life: number; direction: number; ranged: boolean; skillId?: number }[] = [];
   time = 0; currentMap = -1; mapGeneration = 0;
   constructor(canvas: HTMLCanvasElement, world: World, catalog: Catalog) {
     this.canvas = canvas; this.ctx = canvas.getContext('2d', { alpha: false })!; this.world = world; this.catalog = catalog; this.assets.scale = catalog.assetScale || 1;
@@ -35,9 +41,9 @@ export class Renderer {
   async loadMap(id: number) {
     const generation = ++this.mapGeneration; this.currentMap = id;
     try {
-      const response = await fetch(`/game/maps/${id}.json`);
-      if (!response.ok) throw new Error(`Thiếu dữ liệu map ${id}`);
-      const map: TileMap = await response.json();
+      let map: TileMap;
+      if (this.assets.source && !this.world.demo) map = await this.assets.source.map(id);
+      else { const response = await fetch(`/game/maps/${id}.json`); if (!response.ok) throw new Error(`Thiếu dữ liệu map ${id}`); map = await response.json(); }
       if (generation !== this.mapGeneration) return;
       this.world.tiles = map;
       if (this.world.demo) { this.world.tile = map.tile; this.world.bg = map.bg; this.world.planet = map.planet; }
@@ -54,7 +60,7 @@ export class Renderer {
     for (const [index, partId] of [[0, person.head], [1, person.leg], [2, person.body]]) {
       const part = this.catalog.parts[partId], placement = data[index];
       const frame = part?.frames[placement[0]] ?? part?.frames[0];
-      if (!frame) continue;
+      if (!frame || frame[0] < 0) continue;
       const image = this.assets.image(`icons/${frame[0]}.png`);
       if (image) c.drawImage(image, Math.round(placement[1] + frame[1]), Math.round(-placement[2] + frame[2]), image.naturalWidth / this.assets.scale, image.naturalHeight / this.assets.scale);
     }
@@ -141,7 +147,11 @@ export class Renderer {
       }
     }
     const drawPlayer = (person: Player) => {
-      const pose = person.hp <= 0 ? 15 : person.id === p.id && this.attacks.some(a => a.life > 0.1) ? 24 : person.moving ? [2, 3, 4, 5, 6][Math.floor(this.time * 10) % 5] : Math.floor(this.time * 2) % 2;
+      const tick = Math.floor(this.time * 30), action = person.id === p.id ? this.attacks.find(a => a.life > 0) : undefined;
+      const frames = action?.skillId != null ? this.catalog.skillPaint?.[action.skillId] : undefined;
+      const moving = person.id === p.id ? person.moving : person.moving && performance.now() - (person.lastMovedAt ?? 0) < 250;
+      const pose = person.hp <= 0 ? 23 : action ? frames?.[Math.min(frames.length - 1, Math.floor((0.35 - action.life) * 30))]?.pose ?? 24
+        : person.airborne ? (person.velocityY ?? 0) < 0 ? 7 : 12 : moving ? (tick % 10 >> 1) + 2 : tick % 15 < 5 ? 0 : 1;
       this.shadow(person.x, person.y); this.character(person, person.x, person.y, person.direction, pose);
       this.text(person.name || 'Chiến binh', person.x, person.y - 48, person.id === p.id ? '#fff6b1' : '#fff', 10);
     };
@@ -149,8 +159,18 @@ export class Renderer {
     drawPlayer(p);
     for (const attack of this.attacks) {
       attack.life -= dt;
-      if (attack.ranged) { c.fillStyle = '#8fe8fa'; c.shadowColor = '#31c8f1'; c.shadowBlur = 12; c.beginPath(); c.ellipse(attack.x + attack.direction * (0.35 - attack.life) * 300, attack.y - 24, 8, 5, 0, 0, Math.PI * 2); c.fill(); c.shadowBlur = 0; }
-      else { c.strokeStyle = '#fff6ab'; c.lineWidth = 3; c.beginPath(); c.arc(attack.x + attack.direction * 15, attack.y - 22, 15, -1.2, 1.2); c.stroke(); }
+      const frames = attack.skillId != null ? this.catalog.skillPaint?.[attack.skillId] : undefined;
+      const tick = Math.max(0, Math.floor((0.35 - attack.life) * 30)), frame = frames?.[Math.min(frames.length - 1, tick)];
+      if (frame) {
+        c.save(); c.translate(attack.x, attack.y); c.scale(attack.direction, 1);
+        for (const [id, dx, dy] of frame.effects) {
+          const effect = this.catalog.effects?.[id], part = effect?.[tick % effect.length]; if (!part) continue;
+          const image = this.assets.image(`icons/${part[0]}.png`); if (!image) continue;
+          const width = image.naturalWidth / this.assets.scale, height = image.naturalHeight / this.assets.scale;
+          c.drawImage(image, dx + part[1] - width / 2, dy + part[2] - height / 2, width, height);
+        }
+        c.restore();
+      } else if (w.demo) { c.strokeStyle = '#fff6ab'; c.lineWidth = 3; c.beginPath(); c.arc(attack.x + attack.direction * 15, attack.y - 22, 15, -1.2, 1.2); c.stroke(); }
     }
     this.attacks = this.attacks.filter(a => a.life > 0);
     for (const particle of this.particles) { particle.life -= dt; particle.y -= dt * 25; this.text(particle.text, particle.x, particle.y, particle.color, 12); }

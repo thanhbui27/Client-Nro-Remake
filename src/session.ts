@@ -4,21 +4,22 @@ import { World, defaultOutfit, type Catalog, type Item, type Player } from './mo
 export class GameSession extends EventTarget {
   world: World; catalog: Catalog; socket: WebSocket | null = null; wire = new Wire();
   credentials: { username: string; password: string } | null = null;
+  resourceVersions: Record<string, number> | null = null;
   connected = false; phase = 'idle'; timer = 0; generation = 0; selectedSkill = 0; finished = false; loaded = false;
   constructor(world: World, catalog: Catalog) { super(); this.world = world; this.catalog = catalog; }
   emit(type: string, detail?: unknown) { this.dispatchEvent(new CustomEvent(type, { detail })); }
   notice(text: string) { this.emit('notice', text); }
-  connect(url: string, username: string, password: string) {
+  connect(url: string, username?: string, password?: string) {
     this.disconnect(); this.world.ready = false; this.world.demo = false;
-    if (!username || !password) throw new Error('Nhập tài khoản và mật khẩu.');
+    if (username !== undefined && (!username || !password)) throw new Error('Nhập tài khoản và mật khẩu.');
     const endpoint = new URL(url);
     if (!['ws:', 'wss:'].includes(endpoint.protocol)) throw new Error('Địa chỉ gateway phải dùng ws:// hoặc wss://');
     if (location.protocol === 'https:' && endpoint.protocol !== 'wss:') throw new Error('Trang HTTPS cần gateway wss://.');
-    this.credentials = { username, password }; this.wire = new Wire(); this.phase = 'connecting';
+    this.credentials = username && password ? { username, password } : null; this.wire = new Wire(); this.phase = 'connecting';
     this.finished = this.loaded = false;
     const generation = ++this.generation, socket = new WebSocket(endpoint); this.socket = socket; socket.binaryType = 'arraybuffer';
     this.emit('status', 'Đang kết nối');
-    this.timer = window.setTimeout(() => { if (!this.world.ready) { this.notice('Hết thời gian chờ server. Kiểm tra gateway và tài khoản.'); this.disconnect(); } }, 25000);
+    if (username !== undefined) this.timer = window.setTimeout(() => { if (!this.world.ready) { this.notice('Hết thời gian chờ server. Kiểm tra gateway và tài khoản.'); this.disconnect(); } }, 25000);
     socket.onopen = () => { if (generation !== this.generation) return; this.connected = true; this.phase = 'handshake'; this.send(-27); this.emit('status', 'Đang đăng nhập'); };
     socket.onmessage = event => {
       if (generation !== this.generation) return;
@@ -32,6 +33,11 @@ export class GameSession extends EventTarget {
     socket.onclose = () => { if (generation !== this.generation) return; this.connected = false; this.world.ready = false; this.credentials = null; clearTimeout(this.timer); this.emit('status', 'Đã ngắt kết nối'); this.emit('disconnected'); };
   }
   disconnect() { this.generation++; this.socket?.close(); this.socket = null; this.connected = false; this.credentials = null; this.world.ready = false; clearTimeout(this.timer); }
+  login(username: string, password: string) {
+    if (!this.connected || !username || !password) throw new Error('Kiểm tra tài khoản và kết nối máy chủ.');
+    this.credentials = { username, password }; this.phase = 'login';
+    this.send(-29, new Writer().u8(0).utf(username).utf(password).utf('2.3.1').u8(0));
+  }
   send(command: number, data = new Writer()) {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
     if (this.socket.bufferedAmount > 512 * 1024) throw new Error('Kết nối quá chậm');
@@ -78,6 +84,7 @@ export class GameSession extends EventTarget {
     this.world.players.set(id, { ...this.world.player, id, gender, head, name, hp, maxHp, body, leg, x, y, moving: false });
   }
   packet(command: number, data: Uint8Array) {
+    this.emit('packet', { command, data });
     const r = new Reader(data), w = this.world, p = w.player;
     switch (command) {
       case -27: {
@@ -85,9 +92,14 @@ export class GameSession extends EventTarget {
         this.send(-29, new Writer().u8(2).u8(4).u8(this.catalog.assetScale || 2).u8(0).i32(512).i32(300).u8(1).u8(1).utf('Web|2.3.1'));
         const credentials = this.credentials;
         if (credentials) this.send(-29, new Writer().u8(0).utf(credentials.username).utf(credentials.password).utf('2.3.1').u8(0));
-        this.phase = 'login'; break;
+        this.phase = credentials ? 'login' : 'resources'; break;
       }
-      case -28: { const sub = r.u8(); if (sub === 4 && !this.finished) { this.finished = true; this.send(-38); } break; }
+      case -28: { const sub = r.u8(); if (sub === 4 && !this.finished) {
+        if (this.resourceVersions && r.remaining >= 4 && ['data', 'map', 'skill', 'item'].some(key => r.u8() !== this.resourceVersions![key])) {
+          this.notice('Dữ liệu máy chủ vừa thay đổi. Tải dữ liệu lại trước khi đăng nhập.'); this.disconnect(); this.emit('disconnected'); break;
+        }
+        this.finished = true; this.send(-38);
+      } break; }
       case 2: this.phase = 'create'; this.credentials = null; this.emit('create-character'); break;
       case -30: {
         const sub = r.i8();
@@ -123,7 +135,7 @@ export class GameSession extends EventTarget {
         this.emit('map'); this.emit('status', 'Đang chơi'); this.emit('ready'); break;
       }
       case 46: p.x = r.i16(); p.y = r.i16(); this.emit('position'); break;
-      case -7: { const id = r.i32(), x = r.i16(), y = r.i16(), other = w.players.get(id); if (other) { other.direction = x >= other.x ? 1 : -1; other.x = x; other.y = y; other.moving = true; } break; }
+      case -7: { const id = r.i32(), x = r.i16(), y = r.i16(), other = w.players.get(id); if (other) { other.direction = x >= other.x ? 1 : -1; other.x = x; other.y = y; other.moving = true; other.lastMovedAt = performance.now(); } break; }
       case -5: this.otherPlayer(r); break;
       case -6: w.players.delete(r.i32()); break;
       case -9: { const mob = w.mobs.get(r.u8()), hp = r.i32(); if (mob) { this.emit('damage', { x: mob.x, y: mob.y - 35, amount: Math.max(0, mob.hp - hp) }); mob.hp = hp; } break; }
@@ -136,7 +148,7 @@ export class GameSession extends EventTarget {
       case -36: if (r.u8() === 0) w.bag = this.items(r); break;
       case -35: if (r.u8() === 0) w.box = this.items(r); break;
       case -37: if (r.u8() === 0) { p.head = r.i16(); w.worn = this.items(r); this.updateOutfit(); } break;
-      case -90: if (r.i8() === 1) { const id = r.i32(), person = id === p.id ? p : w.players.get(id); if (person) { person.head = r.i16(); person.body = r.i16(); person.leg = r.i16(); } } break;
+      case -90: { const kind = r.i8(), id = r.i32(), person = id === p.id ? p : w.players.get(id); if (kind !== -1) { const head = r.i16(), body = r.i16(), leg = r.i16(); if (person) { if (head >= 0) person.head = head; if (body >= 0) person.body = body; if (leg >= 0) person.leg = leg; } } else if (person === p) this.updateOutfit(); break; }
       case 32: { const id = r.i16(), text = r.utf(), options = Array.from({ length: r.u8() }, () => r.utf()); this.emit('menu', { id, text, options }); break; }
       case 38: r.i16(); this.notice(r.utf()); break;
       case -43: { const kind = r.u8(), where = r.u8(), slot = r.u8(), text = r.remaining ? r.utf() : 'Xác nhận dùng vật phẩm?'; this.emit('confirm-item', { kind, where, slot, text }); break; }

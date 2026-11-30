@@ -4,6 +4,7 @@ import { GameSession } from './session.ts';
 import { Renderer } from './renderer.ts';
 import { Writer } from './protocol.ts';
 import { initGameUI } from './game-ui.ts';
+import { ServerResources } from './resources.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const format = (n: number) => Math.floor(n).toLocaleString('vi-VN');
@@ -26,10 +27,14 @@ async function boot() {
   const response = await fetch('/game/catalog.json');
   if (!response.ok) throw new Error('Thiếu tài nguyên game. Chạy npm run assets trước khi khởi động.');
   const catalog: Catalog = await response.json();
+  const bundledCatalog = structuredClone(catalog);
   const config = await fetch('/config.json').then(r => r.json()).catch(() => ({}));
   const world = new World(), session = new GameSession(world, catalog), renderer = new Renderer($<HTMLCanvasElement>('world'), world, catalog);
+  const resources = new ServerResources(session, catalog);
   const panel = $<HTMLDialogElement>('panel'), panelBody = $('panel-body');
   let gateway = localStorage.getItem('nro-gateway') || import.meta.env.VITE_GATEWAY_URL || config.gatewayUrl || (['localhost', '127.0.0.1'].includes(location.hostname) ? 'ws://127.0.0.1:8787/game' : `wss://${location.host}/api/game`);
+  let selectedServer = localStorage.getItem('nro-server') || config.serverLabel || '103.116.52.124:14445';
+  $<HTMLInputElement>('server-address').value = selectedServer;
   const keys = new Set<string>(); let target: { x: number; y: number; npc?: number; mob?: number; loot?: number } | null = null;
   let velocityY = 0, airborne = false, lastMove = 0, lastAttack = 0, skillIndex = 0, cooldownUntil = 0, nextPortal = 0;
   let lastHud = 0, activePanel = '', inventoryLocation: 'bag' | 'box' | 'worn' = 'bag', selectedSlot = -1, inventorySignature = '';
@@ -38,7 +43,7 @@ async function boot() {
     activePanel = name; panel.dataset.kind = name || 'dialog'; $('panel-label').textContent = title; panelBody.replaceChildren();
     if (['inventory', 'character', 'quest', 'maps'].includes(name)) {
       const profile = el('div', '', 'panel-profile'), avatar = new Image(), head = catalog.parts[world.player.head]?.frames[0];
-      avatar.src = `/game/icons/${head?.[0] ?? 17}.png`; avatar.alt = '';
+      renderer.assets.bind(avatar, `icons/${head?.[0] ?? 17}.png`); avatar.alt = '';
       const text = el('div'); text.append(el('strong', world.player.name), el('p', `Sức mạnh: ${format(world.player.power)}`)); profile.append(avatar, text);
       const tabs = el('nav', '', 'game-tabs');
       for (const [label, type] of [['Nhiệm vụ', 'quest'], ['Hành trang', 'inventory'], ['Kỹ năng', 'character'], ['Chức năng', 'settings']]) tabs.append(button(label, () => type === 'settings' ? settings() : openPanel(type), name === type ? 'active' : ''));
@@ -60,16 +65,16 @@ async function boot() {
   }
   function ready() {
     $('login-screen').hidden = true; $('hud').hidden = false; $('mode').textContent = world.demo ? 'Ngoại tuyến' : 'Online'; $('mode').classList.toggle('demo-pill', world.demo);
-    $('connection').textContent = world.demo ? 'Không lưu tiến trình' : config.serverLabel ?? 'Game server';
+    $('connection').textContent = world.demo ? 'Không lưu tiến trình' : selectedServer;
     $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; $('login-error').textContent = '';
     target = null; velocityY = 0; airborne = false; cooldownUntil = 0; selectedSlot = -1; keys.clear();
-    void renderer.loadMap(world.mapId); renderSkills(); updateHud(); $('world').focus();
+    renderSkills(); updateHud(); $('world').focus();
   }
   function showLogin() {
     session.disconnect(); world.ready = false; world.demo = false; keys.clear(); target = null;
     if (panel.open) closePanel(); $('hud').hidden = true; $('login-screen').hidden = false; $('mode').textContent = 'CHƯA KẾT NỐI'; $('mode').classList.remove('demo-pill');
     $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập';
-    void previewWorld();
+    showServerSelection(); void previewWorld();
   }
   async function previewWorld() {
     world.resetMap(); world.mapId = 0; world.mapName = 'Làng Aru'; world.tile = 1; world.bg = 0; world.planet = 0;
@@ -90,20 +95,43 @@ async function boot() {
     target = null; airborne = false; velocityY = 0; updateHud();
   }
   async function startDemo() {
-    session.disconnect(); Object.assign(world.player, { id: -1, name: 'Chiến binh', gender: 0, head: 64, ...defaultOutfit(0), hp: 500, maxHp: 500, mp: 200, maxMp: 200, power: 10000, gold: 1000, gems: 10, damage: 25, skills: [0, 7] });
+    session.disconnect(); Object.assign(catalog, bundledCatalog); delete catalog.skillPaint; delete catalog.effects; renderer.assets.source = null; renderer.assets.images.clear(); renderer.assets.monsters.clear(); Object.assign(world.player, { id: -1, name: 'Chiến binh', gender: 0, head: 64, ...defaultOutfit(0), hp: 500, maxHp: 500, mp: 200, maxMp: 200, power: 10000, gold: 1000, gems: 10, damage: 25, skills: [0, 7] });
     world.demo = true; world.ready = true; world.bag = Array.from({ length: 20 }, (_, slot) => slot === 0 ? { id: 13, slot, count: 5, info: 'Đậu thần', description: 'Phục hồi sinh lực và KI trong bản chơi thử.', options: [] } : null);
     world.worn = Array.from({ length: 6 }, () => null); world.box = Array.from({ length: 20 }, () => null);
     world.task = { id: 0, name: 'Chiến binh tập sự', detail: 'Làm quen với cách điều khiển trong bản chơi thử.', index: 0, count: 0, steps: [{ title: 'Nói chuyện với Bunma ở Làng Aru', npc: 7, map: 0, hint: 'Bấm vào NPC hoặc đứng gần rồi nhấn E.' }, { title: 'Đánh bại 3 Mộc nhân', npc: -1, map: 0, hint: 'Chọn quái, nhấn J hoặc bấm ô kỹ năng.' }, { title: 'Khám phá Đồi hoa cúc', npc: -1, map: 1, hint: 'Tới cổng bên phải và nhấn E.' }] };
     await demoMap(0); ready(); log('Hệ thống', 'Bản ngoại tuyến · A/D di chuyển, Space nhảy, J đánh, E tương tác.');
   }
   $('demo').onclick = () => void startDemo();
+  function showServerSelection() {
+    $('server-form').hidden = false; $('login-form').hidden = true;
+    $('download-button').removeAttribute('disabled'); $('download-button').textContent = 'Tải dữ liệu';
+  }
+  $('server-form').onsubmit = async event => {
+    event.preventDefault();
+    const address = $<HTMLInputElement>('server-address').value.trim();
+    if (!/^[a-zA-Z0-9.-]+:[0-9]{1,5}$/.test(address) || Number(address.split(':')[1]) < 1 || Number(address.split(':')[1]) > 65535) { $('download-status').textContent = 'Nhập máy chủ theo dạng IP:port.'; return; }
+    $('download-button').setAttribute('disabled', ''); $('download-button').textContent = 'Đang tải…'; $('login-error').textContent = '';
+    world.ready = false; $('hud').hidden = true; $('login-screen').hidden = false;
+    try {
+      const endpoint = new URL(gateway);
+      if (address !== (config.serverLabel || '103.116.52.124:14445')) endpoint.searchParams.set('server', address);
+      else endpoint.searchParams.delete('server');
+      await resources.prepare(endpoint.href, address, (text, percent) => { $('download-status').textContent = text; $<HTMLProgressElement>('download-progress').value = percent; });
+      selectedServer = address; localStorage.setItem('nro-server', address);
+      renderer.assets.source = resources; renderer.assets.images.clear(); renderer.assets.monsters.clear();
+      $('server-form').hidden = true; $('login-form').hidden = false; $('selected-server').textContent = address;
+      $<HTMLInputElement>('username').focus();
+    } catch (error) { session.disconnect(); $('download-status').textContent = (error as Error).message; }
+    finally { $('download-button').removeAttribute('disabled'); $('download-button').textContent = 'Tải dữ liệu'; }
+  };
+  $('change-server').onclick = () => { session.disconnect(); showServerSelection(); };
   $('login-form').onsubmit = event => {
     event.preventDefault(); $('login-error').textContent = '';
-    if (!gateway) { $('login-error').textContent = 'Chưa cấu hình cổng kết nối. Mở Cài đặt kết nối để nhập địa chỉ máy chủ web.'; return; }
+    if (!resources.complete || !session.connected) { showServerSelection(); $('download-status').textContent = 'Kết nối máy chủ trước khi đăng nhập.'; return; }
     try {
-      world.resetMap(); session.connect(gateway, $<HTMLInputElement>('username').value.trim(), $<HTMLInputElement>('password').value);
+      world.resetMap(); session.login($<HTMLInputElement>('username').value.trim(), $<HTMLInputElement>('password').value);
       $<HTMLInputElement>('password').value = ''; $('login-button').setAttribute('disabled', ''); $('login-button').textContent = 'Đang kết nối…';
-    } catch (error) { $('login-error').textContent = String((error as Error).message); }
+    } catch (error) { $('login-error').textContent = (error as Error).message; }
   };
   $('show-password').onclick = () => { const field = $<HTMLInputElement>('password'); field.type = field.type === 'password' ? 'text' : 'password'; $('show-password').textContent = field.type === 'password' ? 'Hiện' : 'Ẩn'; };
   $('logout').onclick = showLogin;
@@ -142,9 +170,9 @@ async function boot() {
   session.addEventListener('notice', event => { const message = (event as CustomEvent<string>).detail; toast(message); log('Server', message); if (!world.ready) { $('login-error').textContent = message; $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; } });
   session.addEventListener('status', event => $('connection').textContent = (event as CustomEvent<string>).detail);
   session.addEventListener('ready', ready);
-  session.addEventListener('map', () => { target = null; airborne = false; velocityY = 0; void renderer.loadMap(world.mapId); });
+  session.addEventListener('map', () => { target = null; airborne = false; velocityY = 0; $('loading').textContent = 'Đang tải bản đồ từ máy chủ…'; $('loading').hidden = false; void renderer.loadMap(world.mapId).finally(() => $('loading').hidden = true); });
   session.addEventListener('position', () => { target = null; velocityY = 0; });
-  session.addEventListener('disconnected', () => { $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; $('hud').hidden = true; $('login-screen').hidden = false; if (panel.open) closePanel(); $('login-error').textContent ||= 'Kết nối đã đóng. Đăng nhập lại để tiếp tục.'; });
+  session.addEventListener('disconnected', () => { $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; $('hud').hidden = true; $('login-screen').hidden = false; if (panel.open) closePanel(); showServerSelection(); $('download-status').textContent = 'Kết nối đã đóng. Bấm tải dữ liệu để kết nối lại.'; });
   session.addEventListener('damage', event => { const { x, y, amount } = (event as CustomEvent).detail; renderer.damage(x, y, amount); });
   session.addEventListener('chat', event => { const { name, text } = (event as CustomEvent).detail; log(name, text); });
   session.addEventListener('create-character', () => {
@@ -171,7 +199,7 @@ async function boot() {
       const cell = button('', () => { selectedSlot = slot; inventory(); }, `item-slot${slot === selectedSlot ? ' selected' : ''}`);
       cell.setAttribute('aria-label', item ? `${catalog.items[item.id]?.name ?? 'Vật phẩm'} · ô ${slot + 1}` : `Ô ${slot + 1} trống`);
       if (item) {
-        const template = catalog.items[item.id], img = new Image(); img.src = `/game/icons/${template?.icon ?? item.id}.png`; img.alt = '';
+        const template = catalog.items[item.id], img = new Image(); renderer.assets.bind(img, `icons/${template?.icon ?? item.id}.png`); img.alt = '';
         const label = el('span', template?.name ?? `Vật phẩm ${item.id}`, 'item-row-name');
         const option = item.options[0];
         label.append(el('small', option ? (catalog.options[option.id] ?? 'Chỉ số: #').replace('#', format(option.param)) : item.info));
@@ -219,7 +247,7 @@ async function boot() {
   function skillList() { return world.player.skills.map(id => ({ id, ...catalog.skills[id] })).filter(s => s.name).slice(0, 5); }
   function renderSkills() {
     const list = skillList(); $('skills').replaceChildren();
-    list.forEach((skill, index) => { const b = button('', () => { skillIndex = index; renderSkills(); attack(); }, `skill${index === skillIndex ? ' selected' : ''}`); b.title = `${skill.name} (${index + 1})`; b.setAttribute('aria-label', skill.name); const image = new Image(); image.src = `/game/icons/${skill.icon}.png`; image.alt = ''; b.append(image, el('kbd', String(index + 1)), el('span', '', 'cooldown')); $('skills').append(b); });
+    list.forEach((skill, index) => { const b = button('', () => { skillIndex = index; renderSkills(); attack(); }, `skill${index === skillIndex ? ' selected' : ''}`); b.title = `${skill.name} (${index + 1})`; b.setAttribute('aria-label', skill.name); const image = new Image(); renderer.assets.bind(image, `icons/${skill.icon}.png`); image.alt = ''; b.append(image, el('kbd', String(index + 1)), el('span', '', 'cooldown')); $('skills').append(b); });
     if (!list.length) $('skills').append(el('span', 'Chưa học kỹ năng', 'panel-note'));
   }
   function updateHud() {
@@ -274,7 +302,7 @@ async function boot() {
     p.direction = mob.x >= p.x ? 1 : -1;
     if (p.mp < skill.mana_use) { toast('Không đủ KI.'); return; }
     cooldownUntil = performance.now() + Math.max(350, skill.cool_down); lastAttack = performance.now();
-    renderer.attacks.push({ x: p.x, y: p.y, life: 0.35, direction: p.direction, ranged: skillIndex === 1 });
+    renderer.attacks.push({ skillId: p.skills[skillIndex], x: p.x, y: p.y, life: 0.35, direction: p.direction, ranged: skillIndex === 1 });
     if (!world.demo) { session.attack(mob.id, skill.template_id); return; }
     p.mp -= skill.mana_use; const amount = Math.min(mob.hp, skillIndex === 1 ? 50 : 25); mob.hp -= amount; renderer.damage(mob.x, mob.y - 40, amount);
     if (mob.hp <= 0) {
@@ -353,6 +381,7 @@ async function boot() {
     if (airborne) { velocityY += 650 * dt; const nextY = p.y + velocityY * dt, ground = renderer.ground(p.x, p.y); if (velocityY >= 0 && nextY >= ground) { p.y = ground; velocityY = 0; airborne = false; } else p.y = nextY; }
     else { const ground = renderer.ground(p.x, p.y); if (ground < p.y - 25) { p.x = beforeX; } else if (ground > p.y + 5) { airborne = true; velocityY = 0; } else p.y = ground; }
     if (p.y > (world.tiles?.height ?? 24) * 24) { p.y = renderer.ground(p.x, 0); airborne = false; }
+    p.airborne = airborne; p.velocityY = velocityY;
     if (!world.demo && now - lastMove >= 100 && (p.x !== beforeX || p.y !== beforeY)) { session.move(p.x, p.y); lastMove = now; }
     if (keys.has('KeyJ') && now - lastAttack > 200) attack();
   }

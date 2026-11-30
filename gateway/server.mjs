@@ -9,6 +9,12 @@ export function createGateway(options = {}) {
   const origins = new Set(options.origins ?? (process.env.ALLOWED_ORIGINS ?? 'http://127.0.0.1:5173,http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean));
   const maximum = Number(options.maxClients ?? process.env.MAX_CLIENTS ?? 50);
   const websocketPath = options.websocketPath ?? '/game';
+  const allowedTargets = new Map([[`${target.host}:${target.port}`, target]]);
+  for (const address of (process.env.ALLOWED_GAME_SERVERS ?? '').split(',').map(s => s.trim()).filter(Boolean)) {
+    const match = /^([a-zA-Z0-9.-]+):(\d{1,5})$/.exec(address);
+    if (!match || Number(match[2]) < 1 || Number(match[2]) > 65535) throw new Error('Invalid allowed game server');
+    allowedTargets.set(address, { host: match[1], port: Number(match[2]) });
+  }
   if (!Number.isInteger(target.port) || target.port < 1 || target.port > 65535 || !Number.isInteger(maximum) || maximum < 1) throw new Error('Invalid gateway configuration');
   const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json');
@@ -19,15 +25,18 @@ export function createGateway(options = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false });
   const sockets = new Set();
   server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url, 'http://gateway.local');
+    const selectedTarget = url.searchParams.has('server') ? allowedTargets.get(url.searchParams.get('server')) : target;
     let status = 0;
-    if (req.url !== websocketPath) status = 404;
+    if (url.pathname !== websocketPath) status = 404;
+    else if (!selectedTarget) status = 403;
     else if (!origins.has(req.headers.origin)) status = 403;
     else if (wss.clients.size >= maximum) status = 503;
     if (status) { socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\n\r\n`); return; }
-    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws));
+    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, selectedTarget));
   });
-  wss.on('connection', ws => {
-    const tcp = net.createConnection(target);
+  wss.on('connection', (ws, selectedTarget) => {
+    const tcp = net.createConnection(selectedTarget);
     sockets.add(tcp);
     tcp.setNoDelay(true);
     const connectTimeout = setTimeout(() => { ws.close(1013, 'Game server unavailable'); tcp.destroy(); }, 8000);

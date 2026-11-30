@@ -51,3 +51,10 @@ test('Vercel API path relays game bytes and rejects the standalone path', async 
     ws.close(); await once(ws, 'close');
   } finally { await gateway.close(); await new Promise(resolve => tcp.close(resolve)); }
 });
+test('browser-selected servers must be explicitly configured', async () => {
+  const gateway = createGateway({ origins: ['http://test.local'] }), port = await listen(gateway.server);
+  try {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/game?server=127.0.0.1:22`, { origin: 'http://test.local' });
+    assert.match((await once(ws, 'error'))[0].message, /403/);
+  } finally { await gateway.close(); }
+});

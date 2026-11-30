@@ -2,7 +2,7 @@ export type Point = { x: number; y: number };
 export type Appearance = { head: number; body: number; leg: number };
 // Char.setDefaultBody / setDefaultLeg in the original client.
 export const defaultOutfit = (gender: number) => ({ body: gender === 1 ? 59 : 57, leg: gender === 1 ? 60 : 58 });
-export type Player = Point & Appearance & { id: number; name: string; gender: number; hp: number; maxHp: number; mp: number; maxMp: number; power: number; gold: number; gems: number; direction: number; moving: boolean; skills: number[]; damage: number; potential: number; defense: number };
+export type Player = Point & Appearance & { id: number; name: string; gender: number; hp: number; maxHp: number; mp: number; maxMp: number; power: number; gold: number; gems: number; direction: number; moving: boolean; lastMovedAt?: number; airborne?: boolean; velocityY?: number; skills: number[]; damage: number; potential: number; defense: number };
 export type Mob = Point & { id: number; template: number; hp: number; maxHp: number; status: number; level: number };
 export type Npc = Point & Appearance & { id: number; name: string };
 export type Loot = Point & { id: number; template: number; owner: number };
@@ -20,6 +20,8 @@ export type Catalog = {
   skills: Record<number, { name: string; template_id: number; cool_down: number; mana_use: number; damage: number; point: number; gender: number; icon: number }>;
   options: Record<number, string>; maps: Record<number, { name: string; tile: number; bg: number; planet: number }>;
   collision: Record<number, Record<number, number>>;
+  skillPaint?: Record<number, import('./resource-data.ts').SkillFrame[]>;
+  effects?: Record<number, number[][]>;
 };
 
 export class World {

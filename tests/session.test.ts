@@ -74,3 +74,18 @@ test('other-player packet preserves the nClass byte before gender', () => {
   session.packet(-5, data.bytes()); const player = session.world.players.get(789)!;
   assert.equal(player.name, 'OtherHero'); assert.equal(player.gender, 2); assert.equal(player.x, 300); assert.equal(player.head, 6);
 });
+test('resource-only handshake sends no credentials until the explicit login step', () => {
+  const session = new GameSession(new World(), catalog), sent: { command: number; data: number[] }[] = [];
+  session.send = (command, data = new Writer()) => { sent.push({ command, data: [...data.bytes()] }); };
+  session.packet(-27, new Uint8Array([1, 0]));
+  assert.equal(session.phase, 'resources'); assert.equal(sent.length, 1); assert.equal(sent[0].data[0], 2);
+  session.connected = true; session.login('testuser', 'testpass');
+  assert.equal(sent.length, 2); assert.equal(sent[1].command, -29); assert.equal(sent[1].data[0], 0);
+});
+test('costume packets support native type 0 and preserve unchanged -1 part IDs', () => {
+  const world = new World(), session = new GameSession(world, catalog); world.player.id = 123;
+  session.packet(-90, new Writer().u8(0).i32(123).i16(100).i16(101).i16(102).u8(0).bytes());
+  assert.deepEqual([world.player.head, world.player.body, world.player.leg], [100, 101, 102]);
+  session.packet(-90, new Writer().u8(1).i32(123).i16(-1).i16(104).i16(-1).u8(0).bytes());
+  assert.deepEqual([world.player.head, world.player.body, world.player.leg], [100, 104, 102]);
+});

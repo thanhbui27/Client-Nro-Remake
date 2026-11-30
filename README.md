@@ -12,9 +12,9 @@ UI gốc là asset đóng gói trong client; ảnh game tải từ server là ng
 
 Bản production: **https://client-nro-remake.vercel.app/**, tự deploy từ nhánh `main` của repo GitHub. Đã thử đăng nhập thật và đọc hành trang trên Vercel; bắt tay WSS cũng qua được khi không có cookie đăng nhập Vercel.
 
-Bấm **Cài game** trên màn đăng nhập để xem hướng dẫn. Trên iPhone mở bằng **Safari → Chia sẻ → Thêm vào Màn hình chính**, bật **Mở dưới dạng ứng dụng web** nếu có rồi thêm. App dùng icon Ngọc Rồng 4 sao từ asset gốc `public/game/icons/422.png`. Manifest dùng `standalone` và ưu tiên `landscape`; iPhone có thể cần tắt khóa xoay và xoay máy thủ công. Màn dọc trong game hiện nhắc xoay ngang, còn đăng nhập/cài app vẫn dùng được khi cầm dọc.
+Bấm **Cài game** ở màn chọn server hoặc đăng nhập để xem hướng dẫn. Trên iPhone mở bằng **Safari → Chia sẻ → Thêm vào Màn hình chính**, bật **Mở dưới dạng ứng dụng web** nếu có rồi thêm. App dùng icon Ngọc Rồng 4 sao từ asset gốc `public/game/icons/422.png`. Manifest dùng `standalone` và ưu tiên `landscape`; iPhone có thể cần tắt khóa xoay và xoay máy thủ công. Màn dọc trong game hiện nhắc xoay ngang, còn đăng nhập/cài app vẫn dùng được khi cầm dọc.
 
-Chơi online cần mạng. Service worker chỉ đưa thông báo kết nối khi không mở được trang; không cache thông tin đăng nhập hoặc tải trước toàn bộ asset. Đã kiểm tra bố cục 844×390 và lời nhắc xoay ở 390×844 bằng browser desktop; chưa kiểm tra cài app trên thiết bị iPhone thật.
+Chơi online cần mạng. Service worker chỉ đưa thông báo kết nối khi không mở được trang. Bộ tải riêng lưu tài nguyên game trong IndexedDB sau khi bấm Tải dữ liệu; không lưu mật khẩu hoặc packet chứa tài khoản. Đã kiểm tra bố cục 844×390 và lời nhắc xoay ở 390×844 bằng browser desktop; chưa kiểm tra cài app trên thiết bị iPhone thật.
 
 ## Chạy trên Windows
 
@@ -31,7 +31,7 @@ npm run gateway
 npm run dev
 ```
 
-Gateway mặc định: `ws://127.0.0.1:8787/game`, đích game TCP: **103.116.52.124:14445**. Đăng nhập bằng tài khoản game có sẵn. Mật khẩu chỉ dùng cho phiên kết nối, không lưu vào localStorage hoặc file log; không có tự động đăng ký tài khoản trên server thật.
+Gateway mặc định: `ws://127.0.0.1:8787/game`, đích game TCP: **103.116.52.124:14445**. Khi mở web, nhập **IP:port → Tải dữ liệu → Đăng nhập** bằng tài khoản game có sẵn. Mật khẩu chỉ dùng cho phiên kết nối, không lưu vào localStorage hoặc file log; không có tự động đăng ký tài khoản trên server thật.
 
 Nút **Chơi thử ngoại tuyến** không gửi tài khoản, không kết nối server và không lưu tiến trình. Có di chuyển, nhảy, đánh quái, nhặt vàng, hồi phục, nhiệm vụ tập sự và đổi map qua cổng. Đây là thế giới mô phỏng để thử client, không phải tiến trình online.
 
@@ -54,7 +54,9 @@ Nút **Chơi thử ngoại tuyến** không gửi tài khoản, không kết n�
 - Đã kiểm tra đăng nhập thật qua gateway tới **103.116.52.124:14445**: nhận nhân vật ở Đảo Kamê, HP/KI, hành trang, trang bị, đối thoại NPC và kéo joystick để di chuyển/nhảy. Phiên kiểm thử đã ngắt sau khi kiểm tra; không lưu thông tin đăng nhập vào project.
 - Đây là bản triển khai đầu tiên của client mới, **chưa tương đương toàn bộ tính năng Unity**. Bang hội, giao dịch, đệ tử/pet, thú cưỡi, cải trang đặc biệt nhiều lớp, hiệu ứng chiến đấu đầy đủ, PvP và các loại shop đặc biệt chưa được chuyển đầy đủ. Những packet chưa hỗ trợ được bỏ qua.
 - Tài nguyên hiện xuất 2.085 part, 159 cấu hình map, các icon x2 của server và bộ UI/font gốc. Số ảnh có/thiếu được ghi trong `public/game/export-report.json`. Map 167 trong SQL nguồn bị cấu hình sai `[0,2,0,,32,22]` nên bị bỏ qua. Một số cấu hình map không có file tile cục bộ, cần bổ sung từ server để hiển thị.
-- Dữ liệu template tĩnh lấy từ seed của server trong repo. Nếu server thật có template khác, cần đồng bộ lại tài nguyên; client chưa tự tải toàn bộ template tùy biến của server lúc runtime.
+- Online đọc trực tiếp `update_data` (-87), map/NPC/mob template, skill và các chunk item (-28) từ server trước đăng nhập. Bộ đang chạy trả về data/map/skill/item **41/6/5/39**, **2.687 part**, **3.114 item**. Bộ seed đi kèm chỉ dùng cho bản demo/ảnh xem trước.
+- Tài nguyên x2 tải qua -74: **1.261 file, 9.176.195 byte** ở version 47243325. File được lưu trong IndexedDB riêng theo server, zoom và version; chỉ ghi trạng thái hoàn tất sau khi đủ file và template. Lượt mở sau kiểm tra version và tải lại template; không tải lại bộ ảnh khi version giữ nguyên. Big atlas được cắt theo bảng NR_image của server; icon còn thiếu (-67), mob PNG/frame (11) và tile map (-28/10) lấy theo nhu cầu từ server, không thay bằng template seed khi online.
+- Animation đứng/chạy dùng nhịp frame của Char.cs; tư thế đánh và hiệu ứng dùng NR_skill/NR_effect tải từ server. Hỗ trợ gói cải trang -90 với type 0/1 và sentinel part -1; chưa chuyển đầy đủ mọi lớp trang trí, trạng thái bay và hiệu ứng boss.
 - Di chuyển/va chạm và animation là bản chuyển ban đầu; đã thử di chuyển/nhảy trên tài khoản thật nhưng chưa kiểm tra đầy đủ mọi map và trạng thái chiến đấu.
 
 ## Kiểm tra và build
@@ -79,7 +81,7 @@ Trong Cài đặt kết nối, nhập `ws://127.0.0.1:8788/game`, dùng `webtest
 
 Trong Vercel chọn **Add New → Project**, import repo **thanhbui27/Client-Nro-Remake**, chọn preset **Vite** và giữ Root Directory là **./**. Repo này chứa trực tiếp nội dung thư mục `nro-web`. `vercel.json` đã khai báo lệnh build, output `dist` và gateway Function ở Singapore.
 
-Client tự kết nối **wss://<domain-web>/api/game**. Gateway dùng lại `gateway/server.mjs`, chuyển tiếp tới **103.116.52.124:14445** và chỉ chấp nhận origin của deployment/domain production. Không cần nhập tài khoản game vào cấu hình deploy. Nếu dùng custom domain khác, thêm origin HTTPS chính xác vào **ALLOWED_ORIGINS**; không dùng wildcard.
+Client tự kết nối **wss://<domain-web>/api/game**. Máy chủ nhập trên web phải nằm trong danh sách gateway cho phép; mặc định chỉ có **103.116.52.124:14445**. Muốn thêm server, đặt biến **ALLOWED_GAME_SERVERS** thành danh sách `host:port` cách nhau bằng dấu phẩy ở Vercel/gateway. Việc này giữ endpoint khỏi trở thành TCP proxy tới địa chỉ bất kỳ. Gateway dùng lại `gateway/server.mjs`, chuyển tiếp tới **103.116.52.124:14445** và chỉ chấp nhận origin của deployment/domain production. Không cần nhập tài khoản game vào cấu hình deploy. Nếu dùng custom domain khác, thêm origin HTTPS chính xác vào **ALLOWED_ORIGINS**; không dùng wildcard.
 
 [Vercel hiện hỗ trợ WebSocket trên Functions](https://vercel.com/docs/functions/websockets). Bật **Fluid compute** (mặc định trên project mới). Function cấu hình `maxDuration: 300`: phiên kết nối sẽ đóng khi hết giới hạn khoảng 5 phút và người chơi cần đăng nhập lại. Muốn phiên chơi lâu hơn, dùng gateway riêng trên VPS như phần dưới. Gateway trên Vercel đã qua kiểm thử fixture cục bộ, bắt tay WSS công khai và đăng nhập tài khoản thật sau deployment.
 
