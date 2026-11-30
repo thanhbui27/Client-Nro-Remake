@@ -1,0 +1,27 @@
+[Unit]
+Description=NRO browser WebSocket to game TCP gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nro
+WorkingDirectory=/opt/nro-web
+EnvironmentFile=/opt/nro-web/gateway/.env
+ExecStart=/usr/bin/node /opt/nro-web/gateway/server.mjs
+Restart=on-failure
+RestartSec=5
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+LogRateLimitIntervalSec=30
+LogRateLimitBurst=20
+
+[Install]
+WantedBy=multi-user.target

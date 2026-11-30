@@ -1,0 +1,5 @@
+# Reuse the VPS's existing HTTPS reverse proxy if present.
+# Replace these domains with your actual gateway and Vercel/domain URLs.
+game.example.com {
+    reverse_proxy 127.0.0.1:8787
+}

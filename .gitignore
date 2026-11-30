@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.vercel/
+gateway/.env
+.env
+.env.*
+!**/.env.example
+*.log
+.runtime/
+.cache/
+
+.vercel

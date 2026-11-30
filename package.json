@@ -1,0 +1,17 @@
+{
+  "name": "nro-web-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "assets": "python -X utf8 scripts/export-assets.py",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "gateway": "node --env-file-if-exists=gateway/.env gateway/server.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.ts tests/*.test.mjs",
+    "check:server": "node --experimental-strip-types scripts/check-server.mjs"
+  },
+  "dependencies": { "ws": "^8.18.3" },
+  "devDependencies": { "typescript": "~5.9.3", "vite": "^7.2.2", "@types/node": "^24.10.0" }
+}

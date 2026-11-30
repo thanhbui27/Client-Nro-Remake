@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.runtime/
+.cache/
+.git/
+tests/
+scripts/
+gateway/.env
+gateway/.env.*
+*.log
+*.cmd

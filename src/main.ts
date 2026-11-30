@@ -1,0 +1,337 @@
+import './style.css';
+import { World, defaultOutfit, type Catalog, type Item, type TileMap } from './model.ts';
+import { GameSession } from './session.ts';
+import { Renderer } from './renderer.ts';
+import { Writer } from './protocol.ts';
+import { initGameUI } from './game-ui.ts';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const format = (n: number) => Math.floor(n).toLocaleString('vi-VN');
+const el = (tag: string, text = '', className = '') => { const node = document.createElement(tag); node.textContent = text; node.className = className; return node; };
+const button = (text: string, run: () => void, className = 'panel-button') => { const b = el('button', text, className) as HTMLButtonElement; b.type = 'button'; b.onclick = run; return b; };
+const inputActive = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName ?? '');
+let toastTimer = 0;
+function toast(text: string) { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = window.setTimeout(() => $('toast').hidden = true, 5000); }
+window.addEventListener('game-notice', event => toast((event as CustomEvent<string>).detail));
+
+async function boot() {
+  await initGameUI();
+  const response = await fetch('/game/catalog.json');
+  if (!response.ok) throw new Error('Thiếu tài nguyên game. Chạy npm run assets trước khi khởi động.');
+  const catalog: Catalog = await response.json();
+  const config = await fetch('/config.json').then(r => r.json()).catch(() => ({}));
+  const world = new World(), session = new GameSession(world, catalog), renderer = new Renderer($<HTMLCanvasElement>('world'), world, catalog);
+  const panel = $<HTMLDialogElement>('panel'), panelBody = $('panel-body');
+  let gateway = localStorage.getItem('nro-gateway') || import.meta.env.VITE_GATEWAY_URL || config.gatewayUrl || (['localhost', '127.0.0.1'].includes(location.hostname) ? 'ws://127.0.0.1:8787/game' : `wss://${location.host}/api/game`);
+  const keys = new Set<string>(); let target: { x: number; y: number; npc?: number; mob?: number; loot?: number } | null = null;
+  let velocityY = 0, airborne = false, lastMove = 0, lastAttack = 0, skillIndex = 0, cooldownUntil = 0, nextPortal = 0;
+  let lastHud = 0, activePanel = '', inventoryLocation: 'bag' | 'box' | 'worn' = 'bag', selectedSlot = -1, inventorySignature = '';
+
+  const showPanel = (title: string, name = '') => {
+    activePanel = name; panel.dataset.kind = name || 'dialog'; $('panel-label').textContent = title; panelBody.replaceChildren();
+    if (['inventory', 'character', 'quest', 'maps'].includes(name)) {
+      const profile = el('div', '', 'panel-profile'), avatar = new Image(), head = catalog.parts[world.player.head]?.frames[0];
+      avatar.src = `/game/icons/${head?.[0] ?? 17}.png`; avatar.alt = '';
+      const text = el('div'); text.append(el('strong', world.player.name), el('p', `Sức mạnh: ${format(world.player.power)}`)); profile.append(avatar, text);
+      const tabs = el('nav', '', 'game-tabs');
+      for (const [label, type] of [['Nhiệm vụ', 'quest'], ['Hành trang', 'inventory'], ['Kỹ năng', 'character'], ['Chức năng', 'settings']]) tabs.append(button(label, () => type === 'settings' ? settings() : openPanel(type), name === type ? 'active' : ''));
+      panelBody.append(profile, tabs);
+      const money = el('div', '', 'panel-money');
+      for (const [file, value] of [['myTexture2dimgMoney', world.player.gold], ['myTexture2dimgDiamond', world.player.gems]] as const) { const image = new Image(); image.src = `/game/ui/${file}.png`; image.alt = ''; money.append(image, el('span', format(value))); }
+      panelBody.append(money);
+    }
+    if (!panel.open) panel.showModal(); keys.clear(); return panelBody;
+  };
+  const closePanel = () => { panel.close(); activePanel = ''; $('world').focus(); };
+  $('panel-close').onclick = closePanel;
+  panel.addEventListener('click', event => { if (event.target === panel && (event.clientX < panel.getBoundingClientRect().left || event.clientX > panel.getBoundingClientRect().right || event.clientY < panel.getBoundingClientRect().top || event.clientY > panel.getBoundingClientRect().bottom)) closePanel(); });
+  panel.addEventListener('close', () => { activePanel = ''; keys.clear(); });
+
+  function log(name: string, text: string) {
+    const line = el('div'); line.append(el('b', name ? `${name}: ` : ''), document.createTextNode(text)); $('chat-log').append(line);
+    while ($('chat-log').children.length > 4) $('chat-log').firstElementChild?.remove();
+  }
+  function ready() {
+    $('login-screen').hidden = true; $('hud').hidden = false; $('mode').textContent = world.demo ? 'Ngoại tuyến' : 'Online'; $('mode').classList.toggle('demo-pill', world.demo);
+    $('connection').textContent = world.demo ? 'Không lưu tiến trình' : config.serverLabel ?? 'Game server';
+    $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; $('login-error').textContent = '';
+    target = null; velocityY = 0; airborne = false; cooldownUntil = 0; selectedSlot = -1; keys.clear();
+    void renderer.loadMap(world.mapId); renderSkills(); updateHud(); $('world').focus();
+  }
+  function showLogin() {
+    session.disconnect(); world.ready = false; world.demo = false; keys.clear(); target = null;
+    if (panel.open) closePanel(); $('hud').hidden = true; $('login-screen').hidden = false; $('mode').textContent = 'CHƯA KẾT NỐI'; $('mode').classList.remove('demo-pill');
+    $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập';
+    void previewWorld();
+  }
+  async function previewWorld() {
+    world.resetMap(); world.mapId = 0; world.mapName = 'Làng Aru'; world.tile = 1; world.bg = 0; world.planet = 0;
+    world.player.x = 650; world.player.y = 432; world.player.name = ''; world.player.head = 64; Object.assign(world.player, defaultOutfit(0));
+    const npc = catalog.npcs[7]; world.npcs.set(7, { ...npc, id: 7, x: 228, y: 432 });
+    await renderer.loadMap(0);
+    if (world.tiles) world.waypoints = world.tiles.waypoints.map(w => ({ ...w, name: w.name.replace(/\\/g, '') }));
+  }
+  async function demoMap(id: number, x = 170) {
+    world.resetMap(); world.mapId = id; world.mapName = catalog.maps[id]?.name ?? `Map ${id}`;
+    await renderer.loadMap(id); const map = world.tiles as TileMap | null; if (!map) return;
+    world.player.x = Math.min(x, map.width * 24 - 35); world.player.y = renderer.ground(world.player.x, 120);
+    world.waypoints = map.waypoints.map(w => ({ ...w, name: w.name.replace(/\\/g, '') }));
+    const npcs = id === 0 ? [[7, 228, 432], [6, 492, 432]] : id === 21 ? [[0, 70, 336], [3, 200, 336]] : [];
+    for (const [npcId, nx, ny] of npcs) if (catalog.npcs[npcId]) world.npcs.set(npcId, { ...catalog.npcs[npcId], id: npcId, x: nx, y: ny });
+    const templates = id === 0 ? [0, 0, 0] : id === 21 ? [] : [1, 1, 1, 1];
+    templates.forEach((template, mobId) => { const mx = 430 + mobId * 160, hp = catalog.mobs[template]?.hp ?? 200; world.mobs.set(mobId, { id: mobId, template, level: 1, hp, maxHp: hp, x: mx, y: renderer.ground(mx, 120), status: 5 }); });
+    target = null; airborne = false; velocityY = 0; updateHud();
+  }
+  async function startDemo() {
+    session.disconnect(); Object.assign(world.player, { id: -1, name: 'Chiến binh', gender: 0, head: 64, ...defaultOutfit(0), hp: 500, maxHp: 500, mp: 200, maxMp: 200, power: 10000, gold: 1000, gems: 10, damage: 25, skills: [0, 7] });
+    world.demo = true; world.ready = true; world.bag = Array.from({ length: 20 }, (_, slot) => slot === 0 ? { id: 13, slot, count: 5, info: 'Đậu thần', description: 'Phục hồi sinh lực và KI trong bản chơi thử.', options: [] } : null);
+    world.worn = Array.from({ length: 6 }, () => null); world.box = Array.from({ length: 20 }, () => null);
+    world.task = { id: 0, name: 'Chiến binh tập sự', detail: 'Làm quen với cách điều khiển trong bản chơi thử.', index: 0, count: 0, steps: [{ title: 'Nói chuyện với Bunma ở Làng Aru', npc: 7, map: 0, hint: 'Bấm vào NPC hoặc đứng gần rồi nhấn E.' }, { title: 'Đánh bại 3 Mộc nhân', npc: -1, map: 0, hint: 'Chọn quái, nhấn J hoặc bấm ô kỹ năng.' }, { title: 'Khám phá Đồi hoa cúc', npc: -1, map: 1, hint: 'Tới cổng bên phải và nhấn E.' }] };
+    await demoMap(0); ready(); log('Hệ thống', 'Bản ngoại tuyến · A/D di chuyển, Space nhảy, J đánh, E tương tác.');
+  }
+  $('demo').onclick = () => void startDemo();
+  $('login-form').onsubmit = event => {
+    event.preventDefault(); $('login-error').textContent = '';
+    if (!gateway) { $('login-error').textContent = 'Chưa cấu hình cổng kết nối. Mở Cài đặt kết nối để nhập địa chỉ máy chủ web.'; return; }
+    try {
+      world.resetMap(); session.connect(gateway, $<HTMLInputElement>('username').value.trim(), $<HTMLInputElement>('password').value);
+      $<HTMLInputElement>('password').value = ''; $('login-button').setAttribute('disabled', ''); $('login-button').textContent = 'Đang kết nối…';
+    } catch (error) { $('login-error').textContent = String((error as Error).message); }
+  };
+  $('show-password').onclick = () => { const field = $<HTMLInputElement>('password'); field.type = field.type === 'password' ? 'text' : 'password'; $('show-password').textContent = field.type === 'password' ? 'Hiện' : 'Ẩn'; };
+  $('logout').onclick = showLogin;
+  function settings() {
+    const body = showPanel('Cài đặt kết nối', 'settings'), form = el('form', '', 'panel-form') as HTMLFormElement;
+    const label = el('label', 'Địa chỉ kết nối game (WebSocket)'), field = el('input') as HTMLInputElement;
+    field.type = 'url'; field.value = gateway; field.placeholder = 'wss://game.example.com/game'; field.required = true;
+    label.append(field); form.append(label, el('p', `Server game: ${config.serverLabel ?? '103.116.52.124:14445'}`, 'panel-note'), el('p', 'Địa chỉ này do người vận hành máy chủ cung cấp. Bản chơi thử hoạt động ngay cả khi chưa có kết nối.', 'panel-note'));
+    const save = button('Lưu kết nối', () => {}); save.type = 'submit'; form.append(save);
+    form.onsubmit = event => { event.preventDefault(); try { const url = new URL(field.value.trim()); if (!['ws:', 'wss:'].includes(url.protocol)) throw new Error('Cần địa chỉ ws:// hoặc wss://'); if (location.protocol === 'https:' && url.protocol !== 'wss:') throw new Error('Trang HTTPS cần địa chỉ wss://'); gateway = url.href; localStorage.setItem('nro-gateway', gateway); closePanel(); toast('Đã lưu địa chỉ kết nối.'); } catch (error) { toast((error as Error).message); } };
+    body.append(form, button('Toàn màn hình', () => { if (document.fullscreenElement) void document.exitFullscreen(); else void $('game').requestFullscreen().catch(() => toast('Trình duyệt chưa cho phép toàn màn hình.')); }));
+    if (world.ready) body.append(button('Đổi tài khoản', showLogin));
+  }
+  $('settings').onclick = $('connection-settings').onclick = settings;
+
+  session.addEventListener('notice', event => { const message = (event as CustomEvent<string>).detail; toast(message); log('Server', message); if (!world.ready) { $('login-error').textContent = message; $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; } });
+  session.addEventListener('status', event => $('connection').textContent = (event as CustomEvent<string>).detail);
+  session.addEventListener('ready', ready);
+  session.addEventListener('map', () => { target = null; airborne = false; velocityY = 0; void renderer.loadMap(world.mapId); });
+  session.addEventListener('position', () => { target = null; velocityY = 0; });
+  session.addEventListener('disconnected', () => { $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; $('hud').hidden = true; $('login-screen').hidden = false; if (panel.open) closePanel(); $('login-error').textContent ||= 'Kết nối đã đóng. Đăng nhập lại để tiếp tục.'; });
+  session.addEventListener('damage', event => { const { x, y, amount } = (event as CustomEvent).detail; renderer.damage(x, y, amount); });
+  session.addEventListener('chat', event => { const { name, text } = (event as CustomEvent).detail; log(name, text); });
+  session.addEventListener('create-character', () => {
+    const body = showPanel('Tạo nhân vật'), form = el('form', '', 'panel-form') as HTMLFormElement;
+    const name = el('input') as HTMLInputElement; name.required = true; name.minLength = 5; name.maxLength = 10; name.placeholder = 'Tên nhân vật (5–10 chữ/số)'; name.pattern = '[A-Za-z0-9]{5,10}';
+    const gender = document.createElement('select'); ['Trái Đất', 'Namếc', 'Xayda'].forEach((text, index) => { const option = el('option', text) as HTMLOptionElement; option.value = String(index); gender.append(option); });
+    const submit = button('Bắt đầu hành trình', () => {}); submit.type = 'submit'; form.append(name, gender, submit);
+    form.onsubmit = event => { event.preventDefault(); try { session.createCharacter(name.value, Number(gender.value)); closePanel(); } catch (error) { toast((error as Error).message); } }; body.append(form);
+  });
+  session.addEventListener('menu', event => { const { id, text, options } = (event as CustomEvent<{ id: number; text: string; options: string[] }>).detail; const body = showPanel(catalog.npcs[id]?.name ?? 'Trò chuyện'); body.append(el('p', text)); options.forEach((label, index) => body.append(button(label.replace(/\n/g, ' '), () => { session.menu(id, index); closePanel(); }, 'panel-button full'))); });
+  session.addEventListener('confirm-item', event => { const { kind, where, slot, text } = (event as CustomEvent).detail; const body = showPanel('Xác nhận vật phẩm'); body.append(el('p', text), button('Đồng ý', () => { session.send(-43, new Writer().u8(kind === 1 ? 2 : 3).u8(where).u8(slot)); closePanel(); }), button('Hủy', closePanel)); });
+  session.addEventListener('death', () => { const body = showPanel('Bạn đã kiệt sức'); body.append(el('p', 'Trở về nhà để hồi phục và tiếp tục hành trình.'), button('Về nhà', () => { session.revive(); closePanel(); })); });
+  session.addEventListener('shop', event => {
+    const tabs = (event as CustomEvent<{ name: string; items: { id: number; gold: number; gems: number }[] }[]>).detail, body = showPanel('Cửa hàng');
+    for (const tab of tabs) { body.append(el('strong', tab.name)); for (const item of tab.items) { const row = button(`${catalog.items[item.id]?.name ?? `Vật phẩm ${item.id}`} · ${format(item.gold || item.gems)} ${item.gold ? 'vàng' : 'ngọc'}`, () => { const confirm = showPanel('Mua vật phẩm'); confirm.append(el('p', `Mua ${catalog.items[item.id]?.name ?? item.id} với giá ${format(item.gold || item.gems)} ${item.gold ? 'vàng' : 'ngọc'}?`), button('Mua', () => { session.buyItem(item.id, item.gold ? 0 : 1); closePanel(); }), button('Hủy', closePanel)); }, 'panel-button full'); body.append(row); } }
+  });
+
+  function inventory() {
+    const body = showPanel('Hành trang', 'inventory'); inventorySignature = JSON.stringify([world.bag, world.box, world.worn]);
+    const tabs = el('div', '', 'panel-tabs');
+    for (const [where, name] of [['bag', 'Túi đồ'], ['worn', 'Trang bị'], ['box', 'Rương']] as const) tabs.append(button(name, () => { inventoryLocation = where; selectedSlot = -1; inventory(); }, where === inventoryLocation ? 'active' : ''));
+    body.append(tabs); const grid = el('div', '', 'inventory-grid');
+    world[inventoryLocation].forEach((item, slot) => {
+      const cell = button('', () => { selectedSlot = slot; inventory(); }, `item-slot${slot === selectedSlot ? ' selected' : ''}`);
+      cell.setAttribute('aria-label', item ? `${catalog.items[item.id]?.name ?? 'Vật phẩm'} · ô ${slot + 1}` : `Ô ${slot + 1} trống`);
+      if (item) {
+        const template = catalog.items[item.id], img = new Image(); img.src = `/game/icons/${template?.icon ?? item.id}.png`; img.alt = '';
+        const label = el('span', template?.name ?? `Vật phẩm ${item.id}`, 'item-row-name');
+        const option = item.options[0];
+        label.append(el('small', option ? (catalog.options[option.id] ?? 'Chỉ số: #').replace('#', format(option.param)) : item.info));
+        cell.append(img, el('small', item.count > 1 ? format(item.count) : ''), label);
+      }
+      grid.append(cell);
+    }); body.append(grid);
+    const selected = world[inventoryLocation][selectedSlot];
+    if (selected) {
+      const template = catalog.items[selected.id], detail = el('div', '', 'item-detail');
+      detail.append(el('strong', template?.name ?? `Vật phẩm #${selected.id}`), el('p', selected.description || template?.description || selected.info));
+      selected.options.forEach(option => detail.append(el('p', (catalog.options[option.id] ?? `Chỉ số ${option.id}: #`).replace('#', format(option.param)))));
+      const act = (fn: () => void) => { fn(); if (world.demo) inventory(); else { toast('Đã gửi yêu cầu, chờ server xác nhận.'); } };
+      if (inventoryLocation === 'bag') detail.append(button(template && template.type <= 4 ? 'Mặc trang bị' : 'Sử dụng', () => act(() => {
+        if (world.demo) { if (selected.id === 13) { world.player.hp = world.player.maxHp; world.player.mp = world.player.maxMp; if (--selected.count <= 0) world.bag[selectedSlot] = null; toast('Đã hồi phục HP và KI.'); } else toast('Vật phẩm này chỉ xem được trong bản chơi thử.'); }
+        else session.useItem(selectedSlot, !!template && template.type >= 0 && template.type <= 4);
+      })));
+      if (inventoryLocation === 'worn') detail.append(button('Tháo vào túi', () => act(() => session.transfer(5, selectedSlot))));
+      if (inventoryLocation === 'box') detail.append(button('Lấy vào túi', () => act(() => session.transfer(0, selectedSlot))));
+      body.append(detail);
+    } else body.append(el('p', `${world[inventoryLocation].filter(Boolean).length}/${world[inventoryLocation].length} ô đang sử dụng`, 'panel-note'));
+  }
+  function character() {
+    const body = showPanel('Nhân vật', 'character'), p = world.player, grid = el('div', '', 'stats-grid');
+    body.append(el('p', `${p.name} · ${['Trái Đất', 'Namếc', 'Xayda'][p.gender]}`));
+    for (const [label, value] of [['Sức mạnh', p.power], ['Tiềm năng', p.potential], ['HP', p.maxHp], ['KI', p.maxMp], ['Sức đánh', p.damage], ['Giáp', p.defense]]) { const stat = el('div', '', 'stat'); stat.append(el('small', String(label)), el('strong', format(Number(value)))); grid.append(stat); }
+    body.append(grid, el('p', 'Kỹ năng đã học', 'panel-note')); for (const id of p.skills) { const skill = catalog.skills[id]; if (skill) body.append(el('p', `${skill.name} · cấp ${skill.point}`)); }
+  }
+  function quest() {
+    const body = showPanel('Nhiệm vụ', 'quest'), task = world.task;
+    if (!task) { body.append(el('p', 'Chưa nhận nhiệm vụ từ server.')); return; }
+    body.append(el('strong', task.name), el('p', task.detail));
+    task.steps.forEach((step, index) => { const row = el('div', `${index < task.index ? '✓' : index === task.index ? '◆' : '○'} ${step.title}`, `quest-step${index === task.index ? ' current' : ''}`); if (index === task.index && step.hint) row.append(el('p', step.hint, 'panel-note')); body.append(row); });
+  }
+  function maps() {
+    const body = showPanel('Bản đồ khu vực', 'maps'), grid = el('div', '', 'map-grid');
+    body.append(el('p', `${world.mapName} · Khu ${world.zone}`), el('p', 'Di chuyển tới cổng trên bản đồ rồi nhấn E để qua khu vực kế tiếp.', 'panel-note'));
+    const current = world.tiles;
+    for (const waypoint of current?.waypoints ?? []) grid.append(button(waypoint.name.replace(/\\/g, ''), () => { const bounds = waypoint.bounds; target = { x: (bounds[0] + bounds[2]) / 2, y: bounds[3] }; closePanel(); toast('Đang đi tới cổng. Nhấn E khi tới nơi.'); }));
+    body.append(grid);
+  }
+  function openPanel(name: string) { if (name === 'inventory') inventory(); else if (name === 'character') character(); else if (name === 'quest') quest(); }
+  document.querySelectorAll<HTMLButtonElement>('[data-panel]').forEach(b => b.onclick = () => openPanel(b.dataset.panel!));
+  $('quest-open').onclick = quest; $('map-button').onclick = maps;
+  function skillList() { return world.player.skills.map(id => ({ id, ...catalog.skills[id] })).filter(s => s.name).slice(0, 5); }
+  function renderSkills() {
+    const list = skillList(); $('skills').replaceChildren();
+    list.forEach((skill, index) => { const b = button('', () => { skillIndex = index; renderSkills(); attack(); }, `skill${index === skillIndex ? ' selected' : ''}`); b.title = `${skill.name} (${index + 1})`; b.setAttribute('aria-label', skill.name); const image = new Image(); image.src = `/game/icons/${skill.icon}.png`; image.alt = ''; b.append(image, el('kbd', String(index + 1)), el('span', '', 'cooldown')); $('skills').append(b); });
+    if (!list.length) $('skills').append(el('span', 'Chưa học kỹ năng', 'panel-note'));
+  }
+  function updateHud() {
+    const p = world.player;
+    $('player-name').textContent = p.name; $('hp-fill').style.width = `${Math.max(0, Math.min(100, p.hp / Math.max(1, p.maxHp) * 100))}%`; $('mp-fill').style.width = `${Math.max(0, Math.min(100, p.mp / Math.max(1, p.maxMp) * 100))}%`;
+    $('hp-label').textContent = `${format(p.hp)} / ${format(p.maxHp)}`; $('mp-label').textContent = `${format(p.mp)} / ${format(p.maxMp)}`;
+    $('gold').textContent = format(p.gold); $('gems').textContent = format(p.gems); $('power').textContent = `Sức mạnh: ${format(p.power)}`;
+    $('map-name').textContent = world.mapName; $('zone').textContent = `${['Trái Đất', 'Namếc', 'Xayda'][world.planet] ?? 'Vũ trụ'} · Khu ${world.zone}`;
+    const task = world.task; $('quest-name').textContent = task?.name ?? 'Hành trình bắt đầu'; $('quest-step').textContent = task?.steps[task.index]?.title ?? 'Khám phá thế giới Ngọc Rồng.';
+    const portrait = $<HTMLCanvasElement>('portrait'), ctx = portrait.getContext('2d')!; ctx.clearRect(0, 0, 80, 80); ctx.imageSmoothingEnabled = false;
+    const part = catalog.parts[p.head]?.frames[0], image = part ? renderer.assets.image(`icons/${part[0]}.png`) : null;
+    if (image) { const iw = image.naturalWidth / renderer.assets.scale, ih = image.naturalHeight / renderer.assets.scale; ctx.drawImage(image, 40 - iw, 47 - ih, iw * 2, ih * 2); }
+    document.querySelectorAll<HTMLElement>('.cooldown').forEach((c, index) => c.textContent = index === skillIndex && cooldownUntil > performance.now() ? ((cooldownUntil - performance.now()) / 1000).toFixed(1) : '');
+    if (activePanel === 'inventory' && JSON.stringify([world.bag, world.box, world.worn]) !== inventorySignature) inventory();
+  }
+  function talk(id: number) {
+    if (!world.demo) { session.talk(id); return; }
+    const npc = world.npcs.get(id); if (!npc) return;
+    const body = showPanel(npc.name);
+    body.append(el('p', id === 7 ? 'Chào chiến binh! Hãy luyện tập với Mộc nhân ở phía bên phải. Dùng phím J để đánh, Space để nhảy. Khi đã sẵn sàng, đi qua cổng tới Đồi hoa cúc nhé.' : 'Chào mừng con trở về. Hãy tiếp tục rèn luyện để trở thành một chiến binh mạnh mẽ!'));
+    body.append(button('Mình hiểu rồi', () => { if (world.task && world.task.index === 0) { world.task.index = 1; toast('Nhiệm vụ mới: Đánh bại 3 Mộc nhân.'); } closePanel(); }));
+  }
+  function interact() {
+    if (!world.ready || panel.open) return;
+    const p = world.player;
+    const portal = world.waypoints.find(w => p.x >= w.bounds[0] - 20 && p.x <= w.bounds[2] + 20 && Math.abs(p.y - w.bounds[3]) < 65);
+    if (portal && performance.now() > nextPortal) {
+      nextPortal = performance.now() + 1500;
+      if (world.demo) { const destination = world.tiles?.waypoints.find(w => w.name.replace(/\\/g, '') === portal.name)?.go_map; if (destination != null) void demoMap(destination, portal.bounds[0] < 35 ? (catalog.maps[destination] ? 1100 : 170) : 60); }
+      else session.changeMap(portal.offline); return;
+    }
+    const npc = [...world.npcs.values()].sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x))[0];
+    if (npc && Math.hypot(npc.x - p.x, npc.y - p.y) < 65) { talk(npc.id); return; }
+    const loot = [...world.loot.values()].find(item => Math.hypot(item.x - p.x, item.y - p.y) < 55);
+    if (loot) { pickup(loot.id); return; }
+    toast('Đứng gần NPC, vật phẩm hoặc cổng để tương tác.');
+  }
+  function pickup(id: number) {
+    const item = world.loot.get(id); if (!item) return;
+    if (world.demo) { world.loot.delete(id); world.player.gold += 50; toast('Nhặt được 50 vàng trong bản chơi thử.'); }
+    else session.pickup(id);
+  }
+  function attack() {
+    if (!world.ready || panel.open || world.player.hp <= 0 || performance.now() < cooldownUntil) return;
+    const p = world.player, skill = skillList()[skillIndex];
+    if (!skill) return;
+    let mob = world.mobs.get(renderer.selected);
+    if (!mob || mob.hp <= 0) mob = [...world.mobs.values()].filter(m => m.hp > 0).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+    if (!mob) { toast('Chưa có mục tiêu ở gần.'); return; }
+    renderer.selected = mob.id;
+    if (Math.hypot(mob.x - p.x, mob.y - p.y) > (skillIndex === 1 ? 160 : 55)) { target = { x: mob.x - Math.sign(mob.x - p.x) * 30, y: mob.y, mob: mob.id }; return; }
+    p.direction = mob.x >= p.x ? 1 : -1;
+    if (p.mp < skill.mana_use) { toast('Không đủ KI.'); return; }
+    cooldownUntil = performance.now() + Math.max(350, skill.cool_down); lastAttack = performance.now();
+    renderer.attacks.push({ x: p.x, y: p.y, life: 0.35, direction: p.direction, ranged: skillIndex === 1 });
+    if (!world.demo) { session.attack(mob.id, skill.template_id); return; }
+    p.mp -= skill.mana_use; const amount = Math.min(mob.hp, skillIndex === 1 ? 50 : 25); mob.hp -= amount; renderer.damage(mob.x, mob.y - 40, amount);
+    if (mob.hp <= 0) {
+      world.loot.set(mob.id, { id: mob.id, template: 0, x: mob.x, y: mob.y, owner: -1 }); p.power += 100; p.potential += 50;
+      if (world.task?.index === 1 && ++world.task.count >= 3) { world.task.index = 2; toast('Đã hoàn thành luyện tập. Hãy tới Đồi hoa cúc!'); }
+      const map = world.mapId, dead = mob; window.setTimeout(() => { if (world.demo && world.mapId === map && world.mobs.get(dead.id) === dead) dead.hp = dead.maxHp; }, 7000);
+    }
+  }
+  $('touch-interact').onclick = interact; $('touch-attack').onclick = attack;
+  const joystick = $('joystick');
+  let stickPointer: number | null = null;
+  const resetStick = () => {
+    stickPointer = null;
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Space']) keys.delete(key);
+    joystick.style.setProperty('--stick-x', '0px'); joystick.style.setProperty('--stick-y', '0px');
+  };
+  const moveStick = (event: PointerEvent) => {
+    if (stickPointer !== event.pointerId) return;
+    const rect = joystick.getBoundingClientRect(), radius = rect.width * 28 / 100;
+    const dx = event.clientX - rect.left - rect.width / 2, dy = event.clientY - rect.top - rect.height / 2;
+    const distance = Math.hypot(dx, dy), factor = Math.min(1, radius / (distance || 1));
+    joystick.style.setProperty('--stick-x', `${Math.round(dx * factor)}px`);
+    joystick.style.setProperty('--stick-y', `${Math.round(dy * factor)}px`);
+    for (const key of ['ArrowLeft', 'ArrowRight', 'Space']) keys.delete(key);
+    if (dx < -8) keys.add('ArrowLeft');
+    if (dx > 8) keys.add('ArrowRight');
+    if (dy < -12) keys.add('Space');
+    target = null;
+  };
+  joystick.onpointerdown = event => {
+    if (stickPointer !== null || !world.ready || panel.open) return;
+    event.preventDefault(); $('world').focus(); joystick.setPointerCapture(event.pointerId); stickPointer = event.pointerId; moveStick(event);
+  };
+  joystick.onpointermove = moveStick;
+  joystick.onpointerup = joystick.onpointercancel = event => { if (event.pointerId === stickPointer) resetStick(); };
+  joystick.onlostpointercapture = resetStick;
+  window.addEventListener('blur', resetStick);
+  document.addEventListener('visibilitychange', resetStick);
+  $('world').addEventListener('pointerdown', event => {
+    if (!world.ready || panel.open) return;
+    const point = renderer.screenPoint(event.clientX, event.clientY), hit = renderer.hit(point.x, point.y);
+    if (hit?.type === 'mob') { renderer.selected = hit.id; attack(); }
+    else if (hit?.type === 'npc') { const npc = world.npcs.get(hit.id)!; if (Math.hypot(npc.x - world.player.x, npc.y - world.player.y) < 65) talk(hit.id); else target = { x: npc.x - 35, y: npc.y, npc: hit.id }; }
+    else if (hit?.type === 'loot') { const loot = world.loot.get(hit.id)!; if (Math.hypot(loot.x - world.player.x, loot.y - world.player.y) < 55) pickup(hit.id); else target = { ...loot, loot: hit.id }; }
+    else target = { x: point.x, y: renderer.ground(point.x, world.player.y - 12) };
+    $('world').focus();
+  });
+  window.addEventListener('keydown', event => {
+    if (event.code === 'Escape') { if (panel.open) closePanel(); else { target = null; renderer.selected = -1; } return; }
+    if (inputActive() || !world.ready || panel.open) return;
+    if (['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.code)) event.preventDefault();
+    keys.add(event.code);
+    if (event.repeat) return;
+    if (event.code === 'KeyB') inventory(); else if (event.code === 'KeyC') character(); else if (event.code === 'KeyT') quest(); else if (event.code === 'KeyM') maps();
+    else if (event.code === 'KeyE' || event.code === 'ArrowUp') interact();
+    else if (event.code === 'Enter') $<HTMLInputElement>('chat').focus();
+    else if (event.code === 'KeyJ') attack();
+    else if (/^Digit[1-5]$/.test(event.code)) { skillIndex = Math.min(Number(event.code.slice(-1)) - 1, skillList().length - 1); renderSkills(); attack(); }
+  });
+  window.addEventListener('keyup', event => keys.delete(event.code)); window.addEventListener('blur', () => { keys.clear(); world.player.moving = false; }); document.addEventListener('visibilitychange', () => keys.clear());
+  $('chat-form').onsubmit = event => { event.preventDefault(); const field = $<HTMLInputElement>('chat'); if (field.value.trim()) { if (world.demo) log(world.player.name, field.value); else session.chat(field.value); } field.value = ''; $('world').focus(); };
+
+  function move(dt: number, now: number) {
+    const p = world.player; if (!world.ready || panel.open || inputActive() || p.hp <= 0) { p.moving = false; return; }
+    const left = keys.has('KeyA') || keys.has('ArrowLeft'), right = keys.has('KeyD') || keys.has('ArrowRight');
+    let horizontal = (right ? 1 : 0) - (left ? 1 : 0);
+    if (horizontal) target = null;
+    if (target && !horizontal) {
+      if (Math.abs(target.x - p.x) > 5) horizontal = Math.sign(target.x - p.x);
+      else { const arrived = target; target = null; if (arrived.npc != null) talk(arrived.npc); if (arrived.mob != null) attack(); if (arrived.loot != null) pickup(arrived.loot); }
+    }
+    const beforeX = p.x, beforeY = p.y;
+    p.moving = horizontal !== 0; if (horizontal) { p.direction = horizontal; p.x += horizontal * 115 * dt; }
+    p.x = Math.max(12, Math.min((world.tiles?.width ?? 70) * 24 - 12, p.x));
+    if ((keys.has('Space') || keys.has('KeyW')) && !airborne) { airborne = true; velocityY = -235; }
+    if (airborne) { velocityY += 650 * dt; const nextY = p.y + velocityY * dt, ground = renderer.ground(p.x, p.y); if (velocityY >= 0 && nextY >= ground) { p.y = ground; velocityY = 0; airborne = false; } else p.y = nextY; }
+    else { const ground = renderer.ground(p.x, p.y); if (ground < p.y - 25) { p.x = beforeX; } else if (ground > p.y + 5) { airborne = true; velocityY = 0; } else p.y = ground; }
+    if (p.y > (world.tiles?.height ?? 24) * 24) { p.y = renderer.ground(p.x, 0); airborne = false; }
+    if (!world.demo && now - lastMove >= 100 && (p.x !== beforeX || p.y !== beforeY)) { session.move(p.x, p.y); lastMove = now; }
+    if (keys.has('KeyJ') && now - lastAttack > 200) attack();
+  }
+  let previous = performance.now();
+  function frame(now: number) { const dt = Math.min(0.05, (now - previous) / 1000); previous = now; move(dt, now); renderer.render(dt); if (now - lastHud > 120) { updateHud(); lastHud = now; } requestAnimationFrame(frame); }
+  await previewWorld(); $('loading').hidden = true; requestAnimationFrame(frame);
+}
+
+void boot().catch(error => { $('loading').hidden = true; const fatal = el('section', '', 'fatal'); fatal.append(el('h2', 'Chưa tải được game'), el('p', error instanceof Error ? error.message : String(error)), button('Tải lại', () => location.reload())); $('game').append(fatal); });
