@@ -104,6 +104,8 @@ export class ServerResources {
       const count = r.u16(); if (count === r.remaining) this.imageVersions = r.raw(count).slice();
     } else if (command === -67) {
       const id = r.i32(), image = blob(r.raw(r.i32())); await this.store.put(`icons/${id}.png`, image); this.settle(`icon/${id}`, image);
+    } else if (command === -32) {
+      const id=r.u16(),image=blob(r.raw(r.i32()));await this.store.put(`mapBackGround/${id}.png`,image);this.settle(`background/${id}`,image);
     } else if (command === 11) {
       const id = r.u8(), kind = r.u8(), monster = parseMonster(r.raw(r.i32()), kind), image = blob(r.raw(r.i32()));
       await Promise.all([this.store.put(`mobs/${id}.png`, image), this.store.put(`mobs/${id}.json`, monster)]); this.settle(`mob/${id}`, monster);
@@ -136,7 +138,12 @@ export class ServerResources {
     const match = /^icons\/(\d+)\.png$/.exec(path);
     const saved = await this.store.get<Blob>(path);
     if (saved && (!match || !this.imageVersions || this.imageVersions[Number(match[1])] == null || saved.size % 127 === this.imageVersions[Number(match[1])])) return saved;
-    if (!match) { if (/^mobs\/\d+\.png$/.test(path)) { await this.monster(Number(path.split('/')[1].split('.')[0])); return await this.store.get<Blob>(path) ?? null; } return null; }
+    if (!match) {
+      if (/^mobs\/\d+\.png$/.test(path)) { await this.monster(Number(path.split('/')[1].split('.')[0])); return await this.store.get<Blob>(path) ?? null; }
+      const background=/^mapBackGround\/(\d+)\.png$/.exec(path);
+      if(background)return this.request<Blob>(`background/${background[1]}`,-32,new Writer().i16(Number(background[1])));
+      return null;
+    }
     const id = Number(match[1]), region = this.data.imageMap[id];
     if (region && region[0] < 5 && region.slice(1).every(value => value < 256) && region[3] > 0 && region[4] > 0) {
       const sheet = await this.store.get<Blob>(`img/Big${region[0]}.png`);

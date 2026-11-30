@@ -4,9 +4,9 @@ import type { Catalog } from './model.ts';
 export type SkillFrame = { pose: number; effects: number[][]; arrow: number[] };
 export type MonsterData = { sprites: { id: number; x: number; y: number; w: number; h: number }[]; frames: { sprite_id: number; dx: number; dy: number }[][]; sequence: number[] };
 export type ServerData = Pick<Catalog, 'parts' | 'items' | 'skills' | 'npcs' | 'mobs' | 'options' | 'maps'> & {
-  imageMap: number[][]; skillPaint: Record<number, SkillFrame[]>; effects: Record<number, number[][]>; versions: Record<string, number>;
+  imageMap: number[][]; skillPaint: Record<number, SkillFrame[]>; skillPaintAir: Record<number, SkillFrame[]>; arrows: Record<number, number[]>; effects: Record<number, number[][]>; versions: Record<string, number>;
 };
-export const emptyServerData = (): ServerData => ({ parts: {}, items: {}, skills: {}, npcs: {}, mobs: {}, options: {}, maps: {}, imageMap: [], skillPaint: {}, effects: {}, versions: {} });
+export const emptyServerData = (): ServerData => ({ parts: {}, items: {}, skills: {}, npcs: {}, mobs: {}, options: {}, maps: {}, imageMap: [], skillPaint: {}, skillPaintAir: {}, arrows: {}, effects: {}, versions: {} });
 const array = <T>(count: number, read: () => T) => Array.from({ length: count }, read);
 
 // Formats follow Controller.createData/createMap/createSkill/loadItemNew and GameScr.readPart/readSkill.
@@ -26,8 +26,10 @@ export function parseData(data: Uint8Array, out: ServerData) {
   const effects = new Reader(fields.effect);
   for (let i = 0, count = effects.u16(); i < count; i++) { const id = effects.u16(); out.effects[id] = array(effects.u8(), () => [effects.u16(), effects.i8(), effects.i8()]); }
   const skills = new Reader(fields.skill);
+  const arrows = new Reader(fields.arrow);
+  for (let i=0, count=arrows.u16(); i<count; i++) out.arrows[arrows.u16()] = [arrows.u16(), arrows.u16(), arrows.u16()];
   const readFrames = () => array(skills.u8(), () => ({ pose: skills.u8(), effects: array(3, () => [skills.i16(), skills.i16(), skills.i16()]), arrow: [skills.i16(), skills.i16(), skills.i16()] }));
-  for (let i = 0, count = skills.u16(); i < count; i++) { const rawId = skills.u16(), id = rawId === 1111 ? count - 1 : rawId; skills.i16(); skills.u8(); out.skillPaint[id] = readFrames(); readFrames(); }
+  for (let i = 0, count = skills.u16(); i < count; i++) { const rawId = skills.u16(), id = rawId === 1111 ? count - 1 : rawId; skills.i16(); skills.u8(); out.skillPaint[id] = readFrames(); out.skillPaintAir[id] = readFrames(); }
   if (r.remaining || p.remaining || images.remaining || effects.remaining || skills.remaining) throw new Error('Dữ liệu game có định dạng khác client');
 }
 
@@ -48,10 +50,10 @@ export function parseSkills(data: Uint8Array, out: ServerData) {
   for (let gender = 0, classes = r.u8(); gender < classes; gender++) {
     r.utf();
     for (let t = 0, count = r.u8(); t < count; t++) {
-      const template_id = r.u8(), name = r.utf(); r.raw(3); const icon = r.u16(); r.utf(); r.utf();
+      const template_id = r.u8(), name = r.utf(); r.u8(); const manaType=r.u8(), type=r.u8(), icon = r.u16(); r.utf(); r.utf();
       for (let s = 0, count = r.u8(); s < count; s++) {
-        const id = r.u16(), point = r.u8(); r.i64(); const mana_use = r.u16(), cool_down = r.i32(); r.raw(5); const damage = r.u16(); r.u16(); r.utf();
-        out.skills[id] = { name, template_id, cool_down, mana_use, damage, point, gender, icon };
+        const id = r.u16(), point = r.u8(); r.i64(); const mana_use = r.u16(), cool_down = r.i32(), dx=r.u16(), dy=r.u16(), maxFight=r.u8(), damage = r.u16(); r.u16(); r.utf();
+        out.skills[id] = { name, template_id, cool_down, mana_use, damage, point, gender, icon, manaType, type, dx, dy, maxFight };
       }
     }
   }

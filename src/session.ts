@@ -43,8 +43,8 @@ export class GameSession extends EventTarget {
     if (this.socket.bufferedAmount > 512 * 1024) throw new Error('Kết nối quá chậm');
     this.socket.send(this.wire.encode(command, data.bytes()));
   }
-  move(x: number, y: number) { this.send(-7, new Writer().u8(0).i16(Math.round(x)).i16(Math.round(y))); }
-  attack(id: number, skill: number) { this.selectedSkill = skill; this.send(34, new Writer().i16(skill)); this.send(54, new Writer().u8(id)); }
+  move(x: number, y: number) { this.send(-7, new Writer().u8(this.world.player.airborne ? 1 : 0).i16(Math.round(x)).i16(Math.round(y))); }
+  attack(id: number, skill: number) { this.selectedSkill = skill; this.send(34, new Writer().i16(skill)); this.send(54, new Writer().u8(id).u8(this.world.player.direction)); }
   talk(id: number) { this.send(33, new Writer().i16(id)); }
   menu(id: number, option: number) { this.send(32, new Writer().i16(id).u8(option)); }
   pickup(id: number) { this.send(-20, new Writer().i16(id)); }
@@ -117,31 +117,48 @@ export class GameSession extends EventTarget {
         p.damage = r.i32(); p.defense = r.i32(); r.u8(); p.potential = r.i64(); break;
       }
       case -24: {
-        w.resetMap(); w.mapId = r.u8(); w.planet = r.u8(); w.tile = r.u8(); w.bg = r.u8(); r.u8();
+        w.resetMap(); w.changingMap = false; w.mapId = r.u8(); w.planet = r.u8(); w.tile = r.u8(); w.bg = r.u8(); w.mapType = r.u8();w.bgType=0;
         w.mapName = r.utf(); w.zone = r.u8(); p.x = r.i16(); p.y = r.i16(); p.moving = false;
         w.waypoints = Array.from({ length: r.u8() }, () => ({ bounds: [r.i16(), r.i16(), r.i16(), r.i16()], enter: !!r.u8(), offline: !!r.u8(), name: r.utf() }));
         const count = r.u8();
         for (let id = 0; id < count; id++) {
           r.raw(5); const template = r.u8(); r.u8(); const hp = r.i32(), level = r.u8(), maxHp = r.i32(), x = r.i16(), y = r.i16(), status = r.u8(); r.raw(2);
-          w.mobs.set(id, { id, template, hp, maxHp, x, y, status, level });
+          w.mobs.set(id, { id, template, hp, maxHp, x, y, spawnX:x, spawnY:y, status, level });
         }
         r.raw(r.u8());
         const npcCount = r.u8();
         for (let i = 0; i < npcCount; i++) { r.u8(); const x = r.i16(), y = r.i16(), id = r.u8(); const avatar = r.i16(); const npc = this.catalog.npcs[id]; w.npcs.set(id, { id, x, y, head: npc?.head ?? avatar, body: npc?.body ?? 57, leg: npc?.leg ?? 58, name: npc?.name ?? `NPC ${id}` }); }
         const lootCount = r.u8();
         for (let i = 0; i < lootCount; i++) { const id = r.u16(), template = r.u16(), x = r.i16(), y = r.i16(), owner = r.i32(); if (owner === -2) r.i16(); w.loot.set(id, { id, template, x, y, owner }); }
+        if(r.remaining>=2) {
+          const counts=new Map<number,number>();
+          for(let i=0,n=r.u16();i<n;i++) {
+            const id=r.u16(),x=r.i16()*24,y=r.i16()*24,template=this.catalog.decorations?.[id],count=counts.get(id)??0;
+            if(template)w.decorations.push({id,x,y,...template,flip:count>2&&i%2!==0&&![156,330,345,334].includes(id)&&![45,54,55,56,57,58,59,103].includes(w.mapId)});
+            counts.set(id,count+1);
+          }
+          if(r.remaining>=2)for(let i=0,n=r.u16();i<n;i++){r.utf();r.utf();}
+          if(r.remaining)w.bgType=r.u8();
+        }
         w.ready = true; this.phase = 'ready'; clearTimeout(this.timer);
         this.send(-39); if (!this.loaded) { this.loaded = true; this.send(-28, new Writer().u8(13)); }
         this.emit('map'); this.emit('status', 'Đang chơi'); this.emit('ready'); break;
       }
+      case -31: {
+        const templates:NonNullable<Catalog['decorations']>={};
+        for(let id=0,n=r.u16();id<n;id++) {const image=r.i16(),layer=r.u8(),dx=r.i16(),dy=r.i16();templates[id]={image,layer,dx,dy};r.raw(r.u8()*2);}
+        this.catalog.decorations=templates;break;
+      }
+      case -4: {const id=r.i32(),skillId=r.u8(),count=r.u8(),targets=Array.from(r.raw(count));if(id!==p.id)this.emit('attack',{id,skillId,target:targets[0]});break;}
       case 46: p.x = r.i16(); p.y = r.i16(); this.emit('position'); break;
       case -7: { const id = r.i32(), x = r.i16(), y = r.i16(), other = w.players.get(id); if (other) { other.direction = x >= other.x ? 1 : -1; other.x = x; other.y = y; other.moving = true; other.lastMovedAt = performance.now(); } break; }
       case -5: this.otherPlayer(r); break;
       case -6: w.players.delete(r.i32()); break;
-      case -9: { const mob = w.mobs.get(r.u8()), hp = r.i32(); if (mob) { this.emit('damage', { x: mob.x, y: mob.y - 35, amount: Math.max(0, mob.hp - hp) }); mob.hp = hp; } break; }
-      case -12: { const mob = w.mobs.get(r.u8()); if (mob) mob.hp = 0; r.raw(5); const count = r.u8(); for (let i = 0; i < count; i++) { const id = r.u16(), template = r.u16(), x = r.i16(), y = r.i16(), owner = r.i32(); w.loot.set(id, { id, template, x, y, owner }); } break; }
-      case -13: { const mob = w.mobs.get(r.u8()), template = r.u8(); r.u8(); const hp = r.i32(); if (mob) Object.assign(mob, { template, hp, maxHp: hp, status: 5 }); break; }
-      case -11: { r.u8(); const damage = r.i32(); p.hp = Math.max(0, p.hp - damage); this.emit('damage', { x: p.x, y: p.y - 45, amount: damage }); break; }
+      case -9: { const mob = w.mobs.get(r.u8()), hp = r.i32(), damage = r.remaining >= 4 ? r.i32() : undefined; if (mob) { this.emit('damage', { x: mob.x, y: mob.y - 35, amount: damage ?? Math.max(0, mob.hp-hp) }); mob.hp=hp;mob.hurtUntil=performance.now()+180; } break; }
+      case -12: { const mob = w.mobs.get(r.u8()), damage=r.i32(); r.u8(); if (mob) {mob.hp=0;mob.status=0;this.emit('damage',{x:mob.x,y:mob.y-35,amount:damage});} const count = r.u8(); for (let i = 0; i < count; i++) { const id = r.u16(), template = r.u16(), x = r.i16(), y = r.i16(), owner = r.i32(); w.loot.set(id, { id, template, x, y, owner }); } break; }
+      case -13: { const mob = w.mobs.get(r.u8()); r.u8(); r.u8(); const hp = r.i32(); if (mob) Object.assign(mob, { hp, maxHp: hp, status: 5, x:mob.spawnX??mob.x,y:mob.spawnY??mob.y }); break; }
+      case -11: { const mob=w.mobs.get(r.u8()), damage = r.i32(); if(mob){mob.attackUntil=performance.now()+350;mob.attackTarget=p.id;} p.hp = Math.max(0, p.hp - damage); if(r.remaining>=8)p.mp=Math.max(0,p.mp-r.i64()); this.emit('damage', { x: p.x, y: p.y - 45, amount: damage }); break; }
+      case -10: { const mob=w.mobs.get(r.u8()),id=r.i32(),person=id===p.id?p:w.players.get(id),hp=r.i32();if(mob){mob.attackUntil=performance.now()+350;mob.attackTarget=id;}if(person)person.hp=hp;break; }
       case -17: p.hp = 0; this.emit('death'); break;
       case 68: { const id = r.u16(), template = r.u16(), x = r.i16(), y = r.i16(), owner = r.i32(); w.loot.set(id, { id, template, x, y, owner }); break; }
       case -20: case -21: w.loot.delete(r.u16()); break;

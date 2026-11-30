@@ -1,5 +1,6 @@
 import { World, type Catalog, type Appearance, type TileMap, type Player } from './model.ts';
 import type { ServerResources } from './resources.ts';
+import { backgroundLayers, backgroundLayout, backgroundPosition, fillBackgroundBottom, skyColor } from './background.ts';
 
 export class Assets {
   scale = 1;
@@ -25,7 +26,9 @@ export class Renderer {
   canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; world: World; catalog: Catalog;
   assets = new Assets(); width = 960; height = 540; cameraX = 0; cameraY = 0; zoom = 2; selected = -1;
   particles: { x: number; y: number; text: string; life: number; color: string }[] = [];
-  attacks: { x: number; y: number; life: number; direction: number; ranged: boolean; skillId?: number }[] = [];
+  attacks: { x: number; y: number; life: number; duration: number; direction: number; ranged: boolean; skillId?: number; airborne?: boolean; target?: number; owner?: number }[] = [];
+  backgroundColors = new WeakMap<HTMLImageElement, string[]>();
+  cameraTick = 0; cameraRemainderX = 0; cameraRemainderY = 0;
   time = 0; currentMap = -1; mapGeneration = 0;
   constructor(canvas: HTMLCanvasElement, world: World, catalog: Catalog) {
     this.canvas = canvas; this.ctx = canvas.getContext('2d', { alpha: false })!; this.world = world; this.catalog = catalog; this.assets.scale = catalog.assetScale || 1;
@@ -48,6 +51,8 @@ export class Renderer {
       this.world.tiles = map;
       if (this.world.demo) { this.world.tile = map.tile; this.world.bg = map.bg; this.world.planet = map.planet; }
       this.cameraX = Math.max(0, this.world.player.x - this.width / this.zoom / 2);
+      this.cameraY = Math.max(0, Math.min((map.height-1)*24-this.height/this.zoom, this.world.player.y-this.height/this.zoom*2/3));
+      this.cameraRemainderX = this.cameraRemainderY = 0;
     } catch (error) { if (generation === this.mapGeneration) window.dispatchEvent(new CustomEvent('game-notice', { detail: String(error) })); }
   }
   text(text: string, x: number, y: number, color = '#fff', size = 11, align: CanvasTextAlign = 'center') {
@@ -71,10 +76,10 @@ export class Renderer {
     const map = this.world.tiles; if (!map) return fromY;
     const column = Math.max(0, Math.min(map.width - 1, Math.floor(x / 24)));
     const flags = this.catalog.collision[this.world.tile] ?? {};
-    for (let row = Math.max(0, Math.floor((fromY - 12) / 24)); row < map.height; row++) {
+    for (let row = Math.max(0, Math.ceil(fromY / 24)); row < map.height; row++) {
       if ((flags[map.tiles[row * map.width + column]] ?? 0) & 2) return row * 24;
     }
-    return Math.min(fromY, map.height * 24 - 48);
+    return map.height * 24 - 1;
   }
   screenPoint(clientX: number, clientY: number) {
     const rect = this.canvas.getBoundingClientRect();
@@ -87,28 +92,64 @@ export class Renderer {
     return null;
   }
   damage(x: number, y: number, amount: number) { if (amount) this.particles.push({ x, y, text: `-${amount}`, life: 1, color: '#ffdc68' }); }
+  backdrop(vw: number, vh: number) {
+    const c=this.ctx,w=this.world,type=w.bg, shifts=backgroundLayers(type);
+    const images=shifts.map((_,i)=>this.assets.image(`bg/b${type}${i}${w.bgType?`-${w.bgType}`:''}.png`));
+    const heights=images.map(image=>image?image.naturalHeight/this.assets.scale:0);
+    const y=backgroundLayout(type,vh,heights,w.mapId);
+    for(let i=images.length-1;i>=0;i--) {
+      const image=images[i]; if(!image) continue;
+      if(type===8&&i===0&&([51,52].includes(w.mapId)||w.mapId>=92&&w.mapId<=96)) continue;
+      const bw=image.naturalWidth/this.assets.scale,bh=heights[i];
+      const pos=backgroundPosition(type,i,y[i],this.cameraX,this.cameraY,vh,bw,Math.floor(this.time*50));
+      let colors=this.backgroundColors.get(image);
+      if(!colors) {
+        const sample=document.createElement('canvas');sample.width=1;sample.height=2;const sc=sample.getContext('2d')!;
+        sc.drawImage(image,Math.floor(image.naturalWidth/2),0,1,1,0,0,1,1);sc.drawImage(image,Math.floor(image.naturalWidth/2),image.naturalHeight-1,1,1,0,1,1,1);
+        const rgba=sc.getImageData(0,0,1,2).data;
+        colors=[0,4].map(offset=>rgba[offset+3]?`rgb(${rgba[offset]},${rgba[offset+1]},${rgba[offset+2]})`:'');this.backgroundColors.set(image,colors);
+      }
+      if(i===images.length-1&&colors[0]) {c.fillStyle=colors[0];c.fillRect(0,0,vw,Math.max(0,pos.y));}
+      if(fillBackgroundBottom(type,i)&&colors[1]) {c.fillStyle=colors[1];c.fillRect(0,pos.y+bh,vw,Math.max(0,vh-pos.y-bh));}
+      for(let x=pos.x-bw;x<vw;x+=bw) c.drawImage(image,Math.round(x),Math.round(pos.y),bw,bh);
+    }
+  }
+  decorations(layer: number) {
+    const c=this.ctx;
+    for(const item of this.world.decorations) {
+      if((layer===4?item.layer<4:item.layer!==layer)||item.image<0||item.image===96)continue;
+      const image=this.assets.image(`mapBackGround/${item.image}.png`);if(!image)continue;
+      const width=image.naturalWidth/this.assets.scale,height=image.naturalHeight/this.assets.scale;
+      let tx=0,ty=0;
+      if(item.layer===4)tx=-Math.trunc(this.cameraX/2)+100;
+      if(item.layer===3&&[28,67,68,69,70].includes(item.image))tx=-Math.trunc(this.cameraX/3)+200;
+      if(item.layer<4&&[79,80,81,85,86,90,91,92,99,100,101,102,103,104,105,106,107,108].includes(item.image)){tx=-(Math.trunc(this.cameraX)>>4)+50;ty=(Math.trunc(this.cameraY)>>5)-15;}
+      const x=item.x+item.dx+tx,y=item.y+item.dy+ty;
+      if(x+width<this.cameraX||x>this.cameraX+this.width/this.zoom||y+height<this.cameraY||y>this.cameraY+this.height/this.zoom)continue;
+      c.save();c.translate(Math.round(x+(item.flip?width:0)),Math.round(y));if(item.flip)c.scale(-1,1);c.drawImage(image,0,0,width,height);c.restore();
+    }
+  }
   render(dt: number) {
     this.time += dt;
     const c = this.ctx, w = this.world, p = w.player, ratio = this.canvas.width / this.width;
     c.setTransform(ratio, 0, 0, ratio, 0, 0); c.imageSmoothingEnabled = false;
-    const sky = c.createLinearGradient(0, 0, 0, this.height); sky.addColorStop(0, w.planet === 1 ? '#5f9380' : '#62afcf'); sky.addColorStop(1, w.planet === 1 ? '#c5d7a6' : '#d9f1d7');
-    c.fillStyle = sky; c.fillRect(0, 0, this.width, this.height);
-    const targetX = Math.max(0, Math.min((w.tiles?.width ?? 70) * 24 - this.width / this.zoom, p.x - this.width / this.zoom / 2));
-    const mapHeight = (w.tiles?.height ?? 24) * 24;
-    const targetY = Math.max(0, Math.min(mapHeight - this.height / this.zoom, p.y - this.height / this.zoom * 0.64));
-    this.cameraX += (targetX - this.cameraX) * Math.min(1, dt * 7); this.cameraY += (targetY - this.cameraY) * Math.min(1, dt * 7);
+    c.fillStyle = skyColor(w.bg); c.fillRect(0, 0, this.width, this.height);
+    const limitX=Math.max(0,(w.tiles?.width??70)*24-24-this.width/this.zoom),limitY=Math.max(0,(w.tiles?.height??24)*24-24-this.height/this.zoom);
+    const targetX = Math.max(Math.min(24,limitX), Math.min(limitX, p.x - this.width / this.zoom / 2));
+    const targetY = Math.max(0, Math.min(limitY, p.y - this.height / this.zoom * 2/3));
+    this.cameraTick+=dt;
+    while(this.cameraTick>=0.02) {
+      this.cameraTick-=0.02;
+      this.cameraRemainderX+=(Math.trunc(targetX)-Math.trunc(this.cameraX))<<2;
+      this.cameraRemainderY+=(Math.trunc(targetY)-Math.trunc(this.cameraY))<<2;
+      this.cameraX=Math.max(0,Math.min(limitX,this.cameraX+(this.cameraRemainderX>>4)));this.cameraRemainderX&=15;
+      this.cameraY=Math.max(0,Math.min(limitY,this.cameraY+(this.cameraRemainderY>>4)));this.cameraRemainderY&=15;
+    }
     c.save(); c.scale(this.zoom, this.zoom);
     const vw = this.width / this.zoom, vh = this.height / this.zoom;
-    // Backdrop layers are original source PNGs, scrolling more slowly than the map.
-    for (let layer = 0; layer < 3; layer++) {
-      const background = this.assets.image(`bg/b${w.bg}${layer}.png`);
-      if (!background) continue;
-      const bw = background.naturalWidth / this.assets.scale, bh = background.naturalHeight / this.assets.scale;
-      const offset = -(this.cameraX * (0.08 + layer * 0.08)) % bw;
-      const horizon = p.y - this.cameraY;
-      for (let x = offset - bw; x < vw; x += bw) c.drawImage(background, x, horizon - bh - 8 + layer * 9, bw, bh);
-    }
+    this.backdrop(vw,vh);
     c.translate(-Math.round(this.cameraX), -Math.round(this.cameraY));
+    this.decorations(1);
     const map = w.tiles;
     if (map) {
       const left = Math.max(0, Math.floor(this.cameraX / 24)), right = Math.min(map.width, Math.ceil((this.cameraX + vw) / 24) + 1);
@@ -121,6 +162,7 @@ export class Renderer {
         else { const image = this.assets.image(`t/${w.tile}/t_${String(tile).padStart(2, '0')}.png`); if (image) c.drawImage(image, column * 24, row * 24, image.naturalWidth / scale, image.naturalHeight / scale); }
       }
     }
+    this.decorations(2);
     for (const waypoint of w.waypoints) {
       const [x1, y1, x2] = waypoint.bounds; const x = (x1 + x2) / 2;
       c.fillStyle = '#ffed94'; c.beginPath(); c.moveTo(x - 4, y1 - 30); c.lineTo(x + 4, y1 - 30); c.lineTo(x, y1 - 23 + Math.sin(this.time * 3) * 2); c.fill();
@@ -147,20 +189,22 @@ export class Renderer {
       }
     }
     const drawPlayer = (person: Player) => {
-      const tick = Math.floor(this.time * 30), action = person.id === p.id ? this.attacks.find(a => a.life > 0) : undefined;
-      const frames = action?.skillId != null ? this.catalog.skillPaint?.[action.skillId] : undefined;
+      const tick = Math.floor(this.time * 50), action = this.attacks.find(a => a.life > 0 && (a.owner??p.id)===person.id);
+      const frames = action?.skillId != null ? (action.airborne?this.catalog.skillPaintAir:this.catalog.skillPaint)?.[action.skillId] : undefined;
       const moving = person.id === p.id ? person.moving : person.moving && performance.now() - (person.lastMovedAt ?? 0) < 250;
-      const pose = person.hp <= 0 ? 23 : action ? frames?.[Math.min(frames.length - 1, Math.floor((0.35 - action.life) * 30))]?.pose ?? 24
-        : person.airborne ? (person.velocityY ?? 0) < 0 ? 7 : 12 : moving ? (tick % 10 >> 1) + 2 : tick % 15 < 5 ? 0 : 1;
-      this.shadow(person.x, person.y); this.character(person, person.x, person.y, person.direction, pose);
+      const pose = person.hp <= 0 ? 23 : action ? frames?.[Math.min(frames.length - 1, Math.floor((action.duration - action.life) * 50))]?.pose ?? 24
+        : person.id===p.id&&person.pose!=null ? person.pose : person.airborne ? (person.velocityY ?? 0) < 0 ? 7 : 12 : moving ? (tick % 10 >> 1) + 2 : tick % 15 < 5 ? 0 : 1;
+      const ground=this.ground(person.x,person.y);if(ground-person.y<200)this.shadow(person.x,ground);
+      this.character(person, person.x, person.y, person.direction, pose);
       this.text(person.name || 'Chiến binh', person.x, person.y - 48, person.id === p.id ? '#fff6b1' : '#fff', 10);
     };
     for (const other of w.players.values()) drawPlayer(other);
     drawPlayer(p);
+    this.decorations(3);
     for (const attack of this.attacks) {
       attack.life -= dt;
-      const frames = attack.skillId != null ? this.catalog.skillPaint?.[attack.skillId] : undefined;
-      const tick = Math.max(0, Math.floor((0.35 - attack.life) * 30)), frame = frames?.[Math.min(frames.length - 1, tick)];
+      const frames = attack.skillId != null ? (attack.airborne?this.catalog.skillPaintAir:this.catalog.skillPaint)?.[attack.skillId] : undefined;
+      const tick = Math.max(0, Math.floor((attack.duration - attack.life) * 50)), frame = frames?.[Math.min(frames.length - 1, tick)];
       if (frame) {
         c.save(); c.translate(attack.x, attack.y); c.scale(attack.direction, 1);
         for (const [id, dx, dy] of frame.effects) {
@@ -175,6 +219,7 @@ export class Renderer {
     this.attacks = this.attacks.filter(a => a.life > 0);
     for (const particle of this.particles) { particle.life -= dt; particle.y -= dt * 25; this.text(particle.text, particle.x, particle.y, particle.color, 12); }
     this.particles = this.particles.filter(a => a.life > 0);
+    this.decorations(4);
     c.restore();
   }
 }
