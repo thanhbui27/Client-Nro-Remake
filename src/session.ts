@@ -9,8 +9,19 @@ export class GameSession extends EventTarget {
   constructor(world: World, catalog: Catalog) { super(); this.world = world; this.catalog = catalog; }
   emit(type: string, detail?: unknown) { this.dispatchEvent(new CustomEvent(type, { detail })); }
   notice(text: string) { this.emit('notice', text); }
+  syncLifeState() {
+    const w=this.world,p=w.player;
+    if(!w.ready)return;
+    if(p.hp<=0&&!w.dead) {
+      w.dead=true;w.changingMap=false;p.moving=false;p.airborne=false;p.velocityY=0;
+      this.emit('death');
+    } else if(p.hp>0&&w.dead) {
+      w.dead=false;p.moving=false;p.airborne=false;p.velocityY=0;p.pose=0;
+      this.emit('revived');
+    }
+  }
   connect(url: string, username?: string, password?: string) {
-    this.disconnect(); this.world.ready = false; this.world.demo = false;
+    this.disconnect(); this.world.ready = false; this.world.demo = false;this.world.dead=false;
     if (username !== undefined && (!username || !password)) throw new Error('Nhập tài khoản và mật khẩu.');
     const endpoint = new URL(url);
     if (!['ws:', 'wss:'].includes(endpoint.protocol)) throw new Error('Địa chỉ gateway phải dùng ws:// hoặc wss://');
@@ -108,7 +119,11 @@ export class GameSession extends EventTarget {
         else if (sub === 5) p.hp = r.i32();
         else if (sub === 6) p.mp = r.i32();
         else if (sub === 7) this.otherPlayer(r);
-        else if (sub === 15) { r.i32(); p.hp = r.i32(); p.mp = r.i32(); }
+        else if (sub === 15) {
+          const id=r.i32(),person=id===p.id?p:w.players.get(id),hp=r.i32(),mp=r.i32();
+          const position=r.remaining>=4?{x:r.i16(),y:r.i16()}:{};
+          if(person)Object.assign(person,{hp,mp,...position,moving:false,airborne:false,velocityY:0,pose:0});
+        }
         else if (sub === 23 || sub === 62) { const skill = r.u16(), template = this.catalog.skills[skill]?.template_id; p.skills = p.skills.filter(id => this.catalog.skills[id]?.template_id !== template); p.skills.push(skill); }
         break;
       }
@@ -159,7 +174,16 @@ export class GameSession extends EventTarget {
       case -13: { const mob = w.mobs.get(r.u8()); r.u8(); r.u8(); const hp = r.i32(); if (mob) Object.assign(mob, { hp, maxHp: hp, status: 5, x:mob.spawnX??mob.x,y:mob.spawnY??mob.y }); break; }
       case -11: { const mob=w.mobs.get(r.u8()), damage = r.i32(); if(mob){mob.attackUntil=performance.now()+350;mob.attackTarget=p.id;} p.hp = Math.max(0, p.hp - damage); if(r.remaining>=8)p.mp=Math.max(0,p.mp-r.i64()); this.emit('damage', { x: p.x, y: p.y - 45, amount: damage }); break; }
       case -10: { const mob=w.mobs.get(r.u8()),id=r.i32(),person=id===p.id?p:w.players.get(id),hp=r.i32();if(mob){mob.attackUntil=performance.now()+350;mob.attackTarget=id;}if(person)person.hp=hp;break; }
-      case -17: p.hp = 0; this.emit('death'); break;
+      case -17:
+        p.hp = 0;
+        if(r.remaining>=5){r.u8();p.x=r.i16();p.y=r.i16();}
+        if(r.remaining>=8)p.power=r.i64();
+        break;
+      case -16: p.hp=p.maxHp;p.mp=p.maxMp;break;
+      case -8: {
+        const person=w.players.get(r.i32());r.u8();const x=r.i16(),y=r.i16();
+        if(person)Object.assign(person,{hp:0,x,y,moving:false});break;
+      }
       case 68: { const id = r.u16(), template = r.u16(), x = r.i16(), y = r.i16(), owner = r.i32(); w.loot.set(id, { id, template, x, y, owner }); break; }
       case -20: case -21: w.loot.delete(r.u16()); break;
       case -36: if (r.u8() === 0) w.bag = this.items(r); break;
@@ -178,6 +202,7 @@ export class GameSession extends EventTarget {
       case 44: { const id = r.i32(), text = r.utf(); this.emit('chat', { id, text, name: id === p.id ? p.name : w.players.get(id)?.name ?? '' }); break; }
       case -44: this.readShop(r); break;
     }
+    this.syncLifeState();
     this.emit('update');
   }
   readShop(r: Reader) {

@@ -44,6 +44,7 @@ async function boot() {
 
   const showPanel = (title: string, name = '') => {
     activePanel = name; panel.dataset.kind = name || 'dialog'; $('panel-label').textContent = title; panelBody.replaceChildren();
+    $('panel-close').hidden = name === 'death';
     if (['inventory', 'character', 'quest', 'maps'].includes(name)) {
       const profile = el('div', '', 'panel-profile'), avatar = new Image(), head = catalog.parts[world.player.head]?.frames[0];
       renderer.assets.bind(avatar, `icons/${head?.[0] ?? 17}.png`); avatar.alt = '';
@@ -57,10 +58,11 @@ async function boot() {
     }
     if (!panel.open) panel.showModal(); keys.clear(); return panelBody;
   };
-  const closePanel = () => { panel.close(); activePanel = ''; $('world').focus(); };
+  const closePanel = () => { if(world.ready&&world.dead&&activePanel==='death')return;panel.close(); activePanel = ''; $('world').focus(); };
   $('panel-close').onclick = closePanel;
   panel.addEventListener('click', event => { if (event.target === panel && (event.clientX < panel.getBoundingClientRect().left || event.clientX > panel.getBoundingClientRect().right || event.clientY < panel.getBoundingClientRect().top || event.clientY > panel.getBoundingClientRect().bottom)) closePanel(); });
   panel.addEventListener('close', () => { activePanel = ''; keys.clear(); });
+  panel.addEventListener('cancel', event => {if(world.ready&&world.dead)event.preventDefault();});
 
   function log(name: string, text: string) {
     const line = el('div'); line.append(el('b', name ? `${name}: ` : ''), document.createTextNode(text)); $('chat-log').append(line);
@@ -185,6 +187,10 @@ async function boot() {
   session.addEventListener('ready', ready);
   session.addEventListener('map', () => { target = null; motion = newMotion(); autoAttack=false; renderer.selected=-1;renderer.attacks=[]; $('loading').textContent = 'Đang tải bản đồ từ máy chủ…'; $('loading').hidden = false; void renderer.loadMap(world.mapId).finally(() => $('loading').hidden = true); });
   session.addEventListener('position', () => { target = null; motion = newMotion(); });
+  session.addEventListener('revived', () => {
+    target=null;motion=newMotion();accumulator=0;autoAttack=false;keys.clear();
+    if(activePanel==='death')closePanel();updateHud();
+  });
   session.addEventListener('disconnected', () => { $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; $('hud').hidden = true; $('login-screen').hidden = false; if (panel.open) closePanel(); showServerSelection(); $('download-status').textContent = 'Kết nối đã đóng. Bấm tải dữ liệu để kết nối lại.'; });
   session.addEventListener('damage', event => { const { x, y, amount } = (event as CustomEvent).detail; renderer.damage(x, y, amount); });
   session.addEventListener('chat', event => { const { name, text } = (event as CustomEvent).detail; log(name, text); });
@@ -197,7 +203,16 @@ async function boot() {
   });
   session.addEventListener('menu', event => { const { id, text, options } = (event as CustomEvent<{ id: number; text: string; options: string[] }>).detail; const body = showPanel(catalog.npcs[id]?.name ?? 'Trò chuyện'); body.append(el('p', text)); options.forEach((label, index) => body.append(button(label.replace(/\n/g, ' '), () => { session.menu(id, index); closePanel(); }, 'panel-button full'))); });
   session.addEventListener('confirm-item', event => { const { kind, where, slot, text } = (event as CustomEvent).detail; const body = showPanel('Xác nhận vật phẩm'); body.append(el('p', text), button('Đồng ý', () => { session.send(-43, new Writer().u8(kind === 1 ? 2 : 3).u8(where).u8(slot)); closePanel(); }), button('Hủy', closePanel)); });
-  session.addEventListener('death', () => { const body = showPanel('Bạn đã kiệt sức'); body.append(el('p', 'Trở về nhà để hồi phục và tiếp tục hành trình.'), button('Về nhà', () => { session.revive(); closePanel(); })); });
+  session.addEventListener('death', () => {
+    target=null;autoAttack=false;motion=newMotion();accumulator=0;keys.clear();renderer.attacks=[];renderer.selected=-1;
+    const body=showPanel('Bạn đã kiệt sức','death'),message=el('p','Trở về nhà để hồi sinh và tiếp tục chơi.');
+    const home=button('Về nhà',()=>{
+      home.disabled=true;home.textContent='Đang về nhà…';session.revive();
+      window.setTimeout(()=>{
+        if(world.dead&&home.isConnected){home.disabled=false;home.textContent='Về nhà';message.textContent='Chưa nhận được phản hồi. Bấm Về nhà để thử lại.';}
+      },8000);
+    });body.append(message,home);
+  });
   session.addEventListener('shop', event => {
     const tabs = (event as CustomEvent<{ name: string; items: { id: number; gold: number; gems: number }[] }[]>).detail, body = showPanel('Cửa hàng');
     for (const tab of tabs) { body.append(el('strong', tab.name)); for (const item of tab.items) { const row = button(`${catalog.items[item.id]?.name ?? `Vật phẩm ${item.id}`} · ${format(item.gold || item.gems)} ${item.gold ? 'vàng' : 'ngọc'}`, () => { const confirm = showPanel('Mua vật phẩm'); confirm.append(el('p', `Mua ${catalog.items[item.id]?.name ?? item.id} với giá ${format(item.gold || item.gems)} ${item.gold ? 'vàng' : 'ngọc'}?`), button('Mua', () => { session.buyItem(item.id, item.gold ? 0 : 1); closePanel(); }), button('Hủy', closePanel)); }, 'panel-button full'); body.append(row); } }

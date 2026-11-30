@@ -35,6 +35,6 @@ export class World {
   decorations: MapDecoration[] = [];
   tiles: TileMap | null = null; waypoints: Waypoint[] = [];
   bag: (Item | null)[] = []; box: (Item | null)[] = []; worn: (Item | null)[] = [];
-  task: Task | null = null; ready = false; demo = false;
+  task: Task | null = null; ready = false; demo = false; dead = false;
   resetMap() { this.players.clear(); this.mobs.clear(); this.npcs.clear(); this.loot.clear(); this.waypoints = []; this.decorations=[];this.tiles = null; }
 }

@@ -89,3 +89,38 @@ test('costume packets support native type 0 and preserve unchanged -1 part IDs',
   session.packet(-90, new Writer().u8(1).i32(123).i16(-1).i16(104).i16(-1).u8(0).bytes());
   assert.deepEqual([world.player.head, world.player.body, world.player.leg], [100, 104, 102]);
 });
+
+test('death and native revive packets resume the local character without closing the session', () => {
+  const world=new World(),session=new GameSession(world,catalog),events:string[]=[];
+  world.ready=true;world.player.id=123;world.player.moving=true;world.player.airborne=true;world.changingMap=true;
+  world.player.maxHp=450;world.player.maxMp=400;
+  session.addEventListener('death',()=>events.push('death'));
+  session.addEventListener('revived',()=>events.push('revived'));
+  session.packet(-17,new Writer().u8(0).i16(310).i16(432).bytes());
+  assert.equal(world.dead,true);assert.equal(world.player.hp,0);assert.equal(world.ready,true);
+  assert.equal(world.changingMap,false);assert.equal(world.player.moving,false);assert.equal(world.player.airborne,false);
+  assert.deepEqual([world.player.x,world.player.y],[310,432]);
+  session.packet(-30,new Writer().u8(5).i32(0).bytes());
+  assert.deepEqual(events,['death']);
+  const sent:number[]=[];session.send=command=>{sent.push(command);};session.revive();
+  assert.deepEqual(sent,[-15]); // Returning home is free; do not request paid -16 revival.
+  session.packet(-16,new Uint8Array());
+  assert.equal(world.dead,false);assert.equal(world.player.hp,450);assert.equal(world.player.mp,400);
+  assert.equal(world.player.pose,0);assert.deepEqual(events,['death','revived']);
+  // Server's authoritative HP/MP replaces the native -16 defaults when returning home.
+  const stats=new Writer().u8(4);stats.values.push(...long(1200n));stats.i32(10).i32(1).i32(1).i32(0);
+  session.packet(-30,stats.bytes());
+  assert.equal(world.player.hp,1);assert.equal(world.player.mp,1);assert.equal(world.dead,false);
+});
+
+test('another character reviving cannot change local HP, position or death state', () => {
+  const world=new World(),session=new GameSession(world,catalog);
+  world.ready=true;world.player.id=123;world.player.hp=0;world.dead=true;
+  world.players.set(456,{...world.player,id:456,x:50,y:100});
+  const original=[world.player.x,world.player.y];
+  session.packet(-30,new Writer().u8(15).i32(456).i32(300).i32(200).i16(600).i16(432).bytes());
+  assert.equal(world.player.hp,0);assert.equal(world.dead,true);assert.deepEqual([world.player.x,world.player.y],original);
+  const other=world.players.get(456)!;assert.equal(other.hp,300);assert.equal(other.mp,200);assert.equal(other.x,600);
+  session.packet(-30,new Writer().u8(15).i32(123).i32(100).i32(80).i16(170).i16(432).bytes());
+  assert.equal(world.dead,false);assert.equal(world.player.hp,100);assert.equal(world.player.x,170);
+});
