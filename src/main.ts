@@ -105,8 +105,13 @@ async function boot() {
     await demoMap(0); ready(); log('Hệ thống', 'Bản ngoại tuyến · A/D di chuyển, Space nhảy, J đánh, E tương tác.');
   }
   $('demo').onclick = () => void startDemo();
+  function toggleData(visible: boolean) {
+    $('server-form').hidden = !visible;
+    $('change-server').textContent = visible ? 'Ẩn dữ liệu' : 'Dữ liệu';
+    $('change-server').setAttribute('aria-expanded', String(visible));
+  }
   function showServerSelection() {
-    $('server-form').hidden = false; $('login-form').hidden = true;
+    toggleData(true); $('login-form').hidden = true;
     $('download-button').removeAttribute('disabled'); $('download-button').textContent = 'Tải dữ liệu';
   }
   $('server-form').onsubmit = async event => {
@@ -114,6 +119,7 @@ async function boot() {
     const address = $<HTMLInputElement>('server-address').value.trim();
     if (!/^[a-zA-Z0-9.-]+:[0-9]{1,5}$/.test(address) || Number(address.split(':')[1]) < 1 || Number(address.split(':')[1]) > 65535) { $('download-status').textContent = 'Nhập máy chủ theo dạng IP:port.'; return; }
     $('download-button').setAttribute('disabled', ''); $('download-button').textContent = 'Đang tải…'; $('login-error').textContent = '';
+    $('login-form').hidden = true;
     world.ready = false; $('hud').hidden = true; $('login-screen').hidden = false;
     try {
       const endpoint = new URL(gateway);
@@ -122,12 +128,16 @@ async function boot() {
       await resources.prepare(endpoint.href, address, (text, percent) => { $('download-status').textContent = text; $<HTMLProgressElement>('download-progress').value = percent; });
       selectedServer = address; localStorage.setItem('nro-server', address);
       renderer.assets.source = resources; renderer.assets.images.clear(); renderer.assets.monsters.clear();
-      $('server-form').hidden = true; $('login-form').hidden = false; $('selected-server').textContent = address;
+      toggleData(false); $('login-form').hidden = false; $('selected-server').textContent = address;
       $<HTMLInputElement>('username').focus();
     } catch (error) { session.disconnect(); $('download-status').textContent = (error as Error).message; }
     finally { $('download-button').removeAttribute('disabled'); $('download-button').textContent = 'Tải dữ liệu'; }
   };
-  $('change-server').onclick = () => { session.disconnect(); showServerSelection(); };
+  $('change-server').onclick = () => {
+    const visible = $('server-form').hidden;
+    toggleData(visible);
+    if (visible) $<HTMLInputElement>('server-address').focus();
+  };
   $('login-form').onsubmit = event => {
     event.preventDefault(); $('login-error').textContent = '';
     if (!resources.complete || !session.connected) { showServerSelection(); $('download-status').textContent = 'Kết nối máy chủ trước khi đăng nhập.'; return; }
