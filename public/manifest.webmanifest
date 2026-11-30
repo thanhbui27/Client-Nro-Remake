@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "Ngọc Rồng",
+  "short_name": "Ngọc Rồng",
+  "description": "Chơi Ngọc Rồng trên trình duyệt với tài nguyên game gốc.",
+  "lang": "vi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#dac3b4",
+  "theme_color": "#dac3b4",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

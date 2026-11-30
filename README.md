@@ -8,6 +8,14 @@ Asset mặc định **x2**, khớp PC Unity ở 1024×600 (`Main.cs`, `MotherCan
 
 UI gốc là asset đóng gói trong client; ảnh game tải từ server là nguồn riêng. Đây cũng là thứ tự tải của Unity: UI từ `res/x{zoom}`, ảnh nhỏ từ resource/cache cùng zoom hoặc yêu cầu server, tile từ resource hoặc cache RMS.
 
+## Chơi trên iPhone / cài app
+
+Bản production: **https://client-nro-remake.vercel.app/**, tự deploy từ nhánh `main` của repo GitHub. Đã thử đăng nhập thật và đọc hành trang trên Vercel; bắt tay WSS cũng qua được khi không có cookie đăng nhập Vercel.
+
+Bấm **Cài game** trên màn đăng nhập để xem hướng dẫn. Trên iPhone mở bằng **Safari → Chia sẻ → Thêm vào Màn hình chính**, bật **Mở dưới dạng ứng dụng web** nếu có rồi thêm. App dùng icon Ngọc Rồng 4 sao từ asset gốc `public/game/icons/422.png`. Manifest dùng `standalone` và ưu tiên `landscape`; iPhone có thể cần tắt khóa xoay và xoay máy thủ công. Màn dọc trong game hiện nhắc xoay ngang, còn đăng nhập/cài app vẫn dùng được khi cầm dọc.
+
+Chơi online cần mạng. Service worker chỉ đưa thông báo kết nối khi không mở được trang; không cache thông tin đăng nhập hoặc tải trước toàn bộ asset. Đã kiểm tra bố cục 844×390 và lời nhắc xoay ở 390×844 bằng browser desktop; chưa kiểm tra cài app trên thiết bị iPhone thật.
+
 ## Chạy trên Windows
 
 Yêu cầu Node.js 22.18+ (máy hiện tại có Node.js 24). Bấm **Start-WebGame.cmd**, rồi mở **http://127.0.0.1:5173/**. Script dùng lại hai dịch vụ của chính project nếu đã chạy, không tạo Docker hay database.
@@ -73,7 +81,7 @@ Trong Vercel chọn **Add New → Project**, import repo **thanhbui27/Client-Nro
 
 Client tự kết nối **wss://<domain-web>/api/game**. Gateway dùng lại `gateway/server.mjs`, chuyển tiếp tới **103.116.52.124:14445** và chỉ chấp nhận origin của deployment/domain production. Không cần nhập tài khoản game vào cấu hình deploy. Nếu dùng custom domain khác, thêm origin HTTPS chính xác vào **ALLOWED_ORIGINS**; không dùng wildcard.
 
-[Vercel hiện hỗ trợ WebSocket trên Functions](https://vercel.com/docs/functions/websockets). Bật **Fluid compute** (mặc định trên project mới). Function cấu hình `maxDuration: 300`: phiên kết nối sẽ đóng khi hết giới hạn khoảng 5 phút và người chơi cần đăng nhập lại. Muốn phiên chơi lâu hơn, dùng gateway riêng trên VPS như phần dưới. Gateway trên Vercel đã qua kiểm thử fixture cục bộ; cần kiểm tra đăng nhập lại sau deployment thực tế.
+[Vercel hiện hỗ trợ WebSocket trên Functions](https://vercel.com/docs/functions/websockets). Bật **Fluid compute** (mặc định trên project mới). Function cấu hình `maxDuration: 300`: phiên kết nối sẽ đóng khi hết giới hạn khoảng 5 phút và người chơi cần đăng nhập lại. Muốn phiên chơi lâu hơn, dùng gateway riêng trên VPS như phần dưới. Gateway trên Vercel đã qua kiểm thử fixture cục bộ, bắt tay WSS công khai và đăng nhập tài khoản thật sau deployment.
 
 Để dùng gateway riêng, đặt **VITE_GATEWAY_URL=wss://game.example.com/game** trước khi build hoặc sửa `public/config.json`. Không đưa mật khẩu game vào biến Vite: các biến `VITE_*` được công khai trong client.
 

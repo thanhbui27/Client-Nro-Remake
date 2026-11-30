@@ -13,6 +13,13 @@ const inputActive = () => ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.acti
 let toastTimer = 0;
 function toast(text: string) { $('toast').textContent = text; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = window.setTimeout(() => $('toast').hidden = true, 5000); }
 window.addEventListener('game-notice', event => toast((event as CustomEvent<string>).detail));
+type InstallPrompt = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> };
+let installPrompt: InstallPrompt | null = null;
+window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); installPrompt = event as InstallPrompt; });
+window.addEventListener('appinstalled', () => { installPrompt = null; $('install-game').hidden = true; toast('Đã cài Ngọc Rồng vào máy.'); });
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
 
 async function boot() {
   await initGameUI();
@@ -107,10 +114,30 @@ async function boot() {
     label.append(field); form.append(label, el('p', `Server game: ${config.serverLabel ?? '103.116.52.124:14445'}`, 'panel-note'), el('p', 'Địa chỉ này do người vận hành máy chủ cung cấp. Bản chơi thử hoạt động ngay cả khi chưa có kết nối.', 'panel-note'));
     const save = button('Lưu kết nối', () => {}); save.type = 'submit'; form.append(save);
     form.onsubmit = event => { event.preventDefault(); try { const url = new URL(field.value.trim()); if (!['ws:', 'wss:'].includes(url.protocol)) throw new Error('Cần địa chỉ ws:// hoặc wss://'); if (location.protocol === 'https:' && url.protocol !== 'wss:') throw new Error('Trang HTTPS cần địa chỉ wss://'); gateway = url.href; localStorage.setItem('nro-gateway', gateway); closePanel(); toast('Đã lưu địa chỉ kết nối.'); } catch (error) { toast((error as Error).message); } };
-    body.append(form, button('Toàn màn hình', () => { if (document.fullscreenElement) void document.exitFullscreen(); else void $('game').requestFullscreen().catch(() => toast('Trình duyệt chưa cho phép toàn màn hình.')); }));
+    body.append(button('Cài game vào máy', installGame), form, button('Toàn màn hình', () => { if (document.fullscreenElement) void document.exitFullscreen(); else if ($('game').requestFullscreen) void $('game').requestFullscreen().catch(() => toast('Trình duyệt chưa cho phép toàn màn hình.')); else installGame(); }));
     if (world.ready) body.append(button('Đổi tài khoản', showLogin));
   }
   $('settings').onclick = $('connection-settings').onclick = settings;
+  const standalone = () => matchMedia('(display-mode: standalone)').matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+  function installGame() {
+    const body = showPanel('Cài Ngọc Rồng', 'install');
+    const icon = new Image(); icon.src = '/icons/icon-192.png'; icon.alt = 'Ngọc Rồng'; icon.className = 'install-icon'; body.append(icon);
+    if (standalone()) { body.append(el('p', 'Game đang mở như một ứng dụng từ màn hình chính.'), button('Chơi game', closePanel)); return; }
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    body.append(el('p', ios ? 'Trên iPhone / iPad, cài game bằng Safari:' : 'Cài game để mở nhanh từ màn hình chính hoặc danh sách ứng dụng.'));
+    const steps = el('ol', '', 'install-steps');
+    const instructions = ios ? ['Mở link game này bằng Safari.', 'Bấm Chia sẻ, rồi chọn “Thêm vào Màn hình chính”.', 'Bật “Mở dưới dạng ứng dụng web” nếu có, rồi bấm “Thêm”.']
+      : ['Mở menu trình duyệt hoặc biểu tượng cài ứng dụng trên thanh địa chỉ.', 'Chọn “Cài đặt ứng dụng” hoặc “Thêm vào màn hình chính”.', 'Mở Ngọc Rồng từ biểu tượng vừa thêm.'];
+    instructions.forEach(text => steps.append(el('li', text))); body.append(steps);
+    if (installPrompt) body.append(button('Cài vào máy', async () => {
+      const prompt = installPrompt; if (!prompt) return;
+      await prompt.prompt(); const choice = await prompt.userChoice; installPrompt = null;
+      if (choice.outcome === 'accepted') { closePanel(); toast('Đã gửi yêu cầu cài game.'); }
+    }));
+    body.append(el('p', 'Chơi online cần Wi-Fi hoặc dữ liệu di động. Cài game không lưu mật khẩu.', 'panel-note'), button('Đã hiểu', closePanel));
+  }
+  $('install-game').onclick = installGame;
+  $('install-game').hidden = standalone();
 
   session.addEventListener('notice', event => { const message = (event as CustomEvent<string>).detail; toast(message); log('Server', message); if (!world.ready) { $('login-error').textContent = message; $('login-button').removeAttribute('disabled'); $('login-button').textContent = 'Đăng nhập'; } });
   session.addEventListener('status', event => $('connection').textContent = (event as CustomEvent<string>).detail);
